@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "id": "drive-orca",
+  "name": "Drive",
+  "version": "0.1.0",
+  "description": "Google Drive in the Orca sidebar: browse, search and preview your files and shared drives, drop files in to upload them, copy a file or its link.",
+  "engines": {
+    "orca": ">=1.4.274"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "drive-orca",
+        "title": "Drive",
+        "icon": {
+          "path": "M12 3 3 18h6l3-5 3 5h6L12 3Z M9 18l3-5h9",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}
