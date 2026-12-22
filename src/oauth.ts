@@ -175,6 +175,8 @@ export async function listen(
       const server = http.createServer(handler)
       server.once('error', reject)
       server.listen(port, host, () => {
+        // A later error with no listener would stop the worker: it only goes to the log.
+        server.on('error', (e: Error) => log(`loopback server: ${e.message}`))
         // The worker process stays up for Orca anyway; the port alone must not keep it alive.
         server.unref()
         servers.push(server)

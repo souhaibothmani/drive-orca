@@ -64,7 +64,6 @@ function h(tag, props, ...children) {
 // ---------- state ----------
 
 const request = (name, input, options) => orca.plugin.request(name, input === undefined ? {} : JSON.parse(JSON.stringify(input)), options)
-const LONG = { timeoutMs: 120_000 }
 
 const S = {
   setup: null,
@@ -154,6 +153,7 @@ async function loadList(more = false) {
       view: n.view,
       folder: folder?.id ?? null,
       drive: folder?.drive ?? null,
+      findDrive: folder?.find === true,
       query: n.view === 'search' ? S.search : null,
       pageToken: more ? S.list.next : null
     })
@@ -221,15 +221,56 @@ async function act(label, work) {
 
 const fileId = (f) => f.target ?? f.id
 
-const download = (f) =>
-  act('download', async () => {
-    const r = await request('file.download', { accountId: account().id, id: fileId(f) }, LONG)
-    toast(`Salvato in ${r.folder}: ${r.name}`)
+/** A download or a copy runs in the worker as long as it needs; it says `job.done` at the end. */
+const jobWaiters = new Map()
+orca.plugin.on('job.done', (p) => {
+  const w = jobWaiters.get(p?.jobId)
+  if (w) {
+    jobWaiters.delete(p.jobId)
+    w(p)
+  }
+})
+/** The worker's own limit for a job (30 min), and a minute more. */
+const JOB_WAIT_MS = 31 * 60_000
+async function runJob(name, f) {
+  const { jobId } = await request(name, { accountId: account().id, id: fileId(f) })
+  let timer = null
+  // A worker that started again never says it: after its own limit, the panel stops waiting.
+  const r = await new Promise((resolve) => {
+    jobWaiters.set(jobId, resolve)
+    timer = setTimeout(() => {
+      jobWaiters.delete(jobId)
+      resolve({ error: name === 'file.download' ? 'Nessuna risposta: guarda in Download prima di riprovare.' : 'Nessuna risposta: riprova.' })
+    }, JOB_WAIT_MS)
   })
+  clearTimeout(timer)
+  if (r.error) throw new Error(r.error)
+  return r
+}
+
+/** Files being downloaded (their ids): a download blocks nothing else, and may take long. */
+const downloading = new Set()
+// It keeps going with the sheet closed: its end says so wherever the panel is.
+async function download(f) {
+  const id = fileId(f)
+  if (downloading.has(id)) return
+  downloading.add(id)
+  toast(`Scarico ${f.name}…`)
+  render()
+  try {
+    const r = await runJob('file.download', f)
+    toast(`Salvato in ${r.folder}: ${r.name}`)
+  } catch (e) {
+    toast(why(e))
+  } finally {
+    downloading.delete(id)
+    render()
+  }
+}
 
 const copyFile = (f) =>
   act('copy', async () => {
-    const r = await request('file.copy', { accountId: account().id, id: fileId(f) }, LONG)
+    const r = await runJob('file.copy', f)
     toast(`Copiato negli appunti: ${r.name}. Incollalo in Orca, nel Finder o in una chat.`)
   })
 
@@ -301,6 +342,7 @@ async function uploadOne(u, file) {
   u.state = 'sending'
   render()
   let uploadId = null
+  let timer = null
   try {
     // A folder dropped from the Finder reads as an empty "file" that cannot be read.
     const bytes = new Uint8Array(await file.arrayBuffer().catch(() => {
@@ -313,17 +355,28 @@ async function uploadOne(u, file) {
       u.sent = Math.min(bytes.length, i + L.CHUNK_BYTES)
       render()
     }
-    const done = new Promise((resolve) => doneWaiters.set(uploadId, resolve))
+    // The worker says when Drive has it. A worker that started again never will: after a while
+    // the line says to look in the folder before uploading again.
+    const done = new Promise((resolve) => {
+      doneWaiters.set(uploadId, resolve)
+      timer = setTimeout(() => {
+        doneWaiters.delete(uploadId)
+        resolve({ error: 'Drive non ha risposto: guarda nella cartella prima di caricarlo di nuovo' })
+      }, Math.max(10 * 60_000, (bytes.length / (100 * 1024)) * 1000))
+    })
     u.state = 'drive'
     await request('upload.finish', { uploadId })
     render()
     const r = await done
+    clearTimeout(timer)
     if (r.error) throw new Error(r.error)
     u.state = 'done'
     // The folder on screen is where it went: show it there.
     const open = L.openFolder(nav())
     if ((open?.id ?? (nav().view === 'mydrive' ? 'root' : null)) === u.target.parent && account()?.id === u.accountId) void loadList()
   } catch (e) {
+    clearTimeout(timer)
+    if (uploadId) doneWaiters.delete(uploadId)
     if (uploadId && u.state === 'sending') void request('upload.cancel', { uploadId }).catch(() => undefined)
     u.state = 'error'
     u.error = why(e)
@@ -338,9 +391,16 @@ function clearUploads() {
 
 // Files dragged over the panel: the whole panel takes them; a folder row takes them into itself.
 const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files')
+/** Files can go up from here: an account, and the list on screen (not the set-up). */
+const canDrop = () => !!account() && !!S.setup?.hasApp && !S.settings
 document.addEventListener('dragover', (e) => {
-  if (!hasFiles(e) || !account()) return
+  if (!hasFiles(e)) return
+  // Always taken: a file let go on the frame must never open it in the frame.
   e.preventDefault()
+  if (!canDrop()) {
+    e.dataTransfer.dropEffect = 'none'
+    return
+  }
   e.dataTransfer.dropEffect = 'copy'
   const row = e.target.closest?.('.row.folder')
   root.querySelectorAll('.row.drop-on').forEach((r) => r !== row && r.classList.remove('drop-on'))
@@ -366,7 +426,7 @@ document.addEventListener('drop', (e) => {
   const el = e.target.closest?.('.row.folder')
   const row = el ? S.list?.items.find((i) => i.id === el.dataset.id) : null
   const files = [...(e.dataTransfer.files ?? [])]
-  if (files.length && account()) uploadFiles(files, L.dropTarget(nav(), row))
+  if (files.length && canDrop()) uploadFiles(files, L.dropTarget(nav(), row))
   else render()
 })
 
@@ -779,8 +839,8 @@ function sheetScreen() {
         { class: 'actions' },
         f.webUrl ? h('button', { class: 'btn', onclick: () => openUrl(f.webUrl) }, icon('external', 14), 'Apri in Drive') : null,
         f.webUrl ? h('button', { class: 'chip', onclick: () => copyLink(f), disabled: !!S.busy }, icon('link', 13), 'Copia link') : null,
-        canBytes ? h('button', { class: 'chip', onclick: () => download(f), disabled: !!S.busy }, icon('download', 13), S.busy === 'download' ? 'Scarico…' : f.exportAs ? `Scarica (${f.exportAs.ext.toUpperCase()})` : 'Scarica') : null,
-        canBytes ? h('button', { class: 'chip', onclick: () => copyFile(f), disabled: !!S.busy, title: 'Il file negli appunti: incollalo in Orca, nel Finder o in una chat' }, icon('copy', 13), S.busy === 'copy' ? 'Copio…' : 'Copia file') : null
+        canBytes ? h('button', { class: 'chip', onclick: () => download(f), disabled: downloading.has(fileId(f)) }, icon('download', 13), downloading.has(fileId(f)) ? 'Scarico…' : f.exportAs ? `Scarica (${f.exportAs.ext.toUpperCase()})` : 'Scarica') : null,
+        canBytes && S.setup?.canCopyFiles ? h('button', { class: 'chip', onclick: () => copyFile(f), disabled: !!S.busy, title: 'Il file negli appunti: incollalo in Orca, nel Finder o in una chat' }, icon('copy', 13), S.busy === 'copy' ? 'Copio…' : 'Copia file') : null
       ),
       h(
         'div',
@@ -789,7 +849,8 @@ function sheetScreen() {
         kv('Dimensione', L.sizeLabel(f.size)),
         kv('Modificato', [L.fullDate(f.modified), f.modifiedBy].filter(Boolean).join(' · ')),
         kv('Creato', L.fullDate(f.created)),
-        kv('Proprietario', f.owner ?? (f.partial ? null : 'tu')),
+        // Files of a shared drive belong to the drive, not to a person.
+        kv('Proprietario', f.drive ? 'Drive condiviso' : (f.owner ?? (f.partial ? null : 'tu'))),
         kv('Descrizione', f.description)
       )
     )

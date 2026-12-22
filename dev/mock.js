@@ -5,11 +5,12 @@ const now = Date.now()
 const DAY = 86_400_000
 const fresh = location.hash === '#setup'
 let setup = fresh
-  ? { hasApp: false, clientId: null, canStore: true, accounts: [] }
+  ? { hasApp: false, clientId: null, canStore: true, accounts: [], canCopyFiles: true }
   : {
       hasApp: true,
       clientId: '123456-abc.apps.googleusercontent.com',
       canStore: true,
+      canCopyFiles: true,
       accounts: [
         { id: 'google:robin@example.com', email: 'robin@example.com', name: 'Robin Vale' },
         { id: 'google:studio@example.org', email: 'studio@example.org', name: 'Studio Nord' }
@@ -58,6 +59,11 @@ let uploads = {}
 const fail = (code, message) => Object.assign(new Error(message), { code })
 const handlers = {}
 const emit = (e, payload) => (handlers[e] || []).forEach((fn) => fn(payload))
+const job = (result) => {
+  const jobId = 'j' + ++n
+  setTimeout(() => emit('job.done', { jobId, ...result }), 150)
+  return { jobId }
+}
 const answers = {
   'setup.get': () => setup,
   'app.save': ({ clientId, clientSecret }) => {
@@ -100,8 +106,9 @@ const answers = {
   'file.thumb': () => ({
     src: 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#2a3b55"/><text x="160" y="108" font-size="22" text-anchor="middle" fill="#cfe0ff" font-family="sans-serif">Anteprima</text></svg>')
   }),
-  'file.download': ({ id }) => ({ name: (all().find((x) => x.id === id)?.name ?? 'file') + (/google-apps/.test(all().find((x) => x.id === id)?.mime ?? '') ? '.pdf' : ''), folder: 'Download' }),
-  'file.copy': ({ id }) => ({ name: all().find((x) => x.id === id)?.name ?? 'file' }),
+  // Downloads and copies run in the background: a job id now, job.done a moment later.
+  'file.download': ({ id }) => job({ name: (all().find((x) => x.id === id)?.name ?? 'file') + (/google-apps/.test(all().find((x) => x.id === id)?.mime ?? '') ? '.pdf' : ''), folder: 'Download' }),
+  'file.copy': ({ id }) => job({ name: all().find((x) => x.id === id)?.name ?? 'file' }),
   'text.copy': ({ text }) => ((window.__copied = text), { ok: true }),
   'folder.create': ({ parent, name }) => {
     const f = file(name, 'folder', FOLDER)

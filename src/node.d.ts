@@ -27,6 +27,7 @@ declare module 'node:http' {
   export interface Server {
     listen(port: number, host: string, done: () => void): Server
     once(event: 'error', listener: (error: Error) => void): Server
+    on(event: 'error', listener: (error: Error) => void): Server
     address(): { port: number } | string | null
     close(): void
     unref(): Server
@@ -60,6 +61,8 @@ declare module 'node:fs/promises' {
   export function readdir(path: string): Promise<string[]>
   export function rm(path: string, options: { recursive: boolean; force: boolean }): Promise<void>
   export function stat(path: string): Promise<{ mtimeMs: number }>
+  export function open(path: string, flags: 'wx'): Promise<{ write(data: Uint8Array): Promise<unknown>; close(): Promise<void> }>
+  export function unlink(path: string): Promise<void>
 }
 
 declare module 'node:path' {

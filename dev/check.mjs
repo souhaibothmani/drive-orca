@@ -184,6 +184,10 @@ await page.click('[aria-label="Impostazioni e account"]')
 await page.waitForSelector('.acct')
 ok((await page.locator('.acct').count()) === 2, 'settings list the accounts')
 await snap('07-settings')
+const startsBefore = (await calls('upload.start')).length
+await drop('.setup', 'nota.txt')
+await page.waitForTimeout(300)
+ok((await calls('upload.start')).length === startsBefore && (await page.locator('.drop').count()) === 0, 'files dropped on the settings are not uploaded')
 await page.click('[aria-label="Indietro"]')
 await page.waitForSelector('.row')
 

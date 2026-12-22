@@ -27,8 +27,23 @@ const THUMB_MAX = 700 * 1024
 /** Uploads up to this size go in one request; bigger ones in resumable pieces of RESUMABLE_PIECE. */
 const SIMPLE_MAX = 5 * 1024 * 1024
 const RESUMABLE_PIECE = 8 * 1024 * 1024
-/** An upload not finished in this time is dropped. */
-const UPLOAD_IDLE_MS = 15 * 60_000
+/** An upload with no new piece for this long is dropped. */
+const UPLOAD_IDLE_MS = 5 * 60_000
+/** Uploads open (receiving pieces) at the same time, at most: each holds its file in memory. */
+const UPLOADS_OPEN = 2
+/** A download or a copy may take this long (a big file on a slow line). */
+const JOB_MS = 30 * 60_000
+
+/** Drive's reasons the panel says in words: [code, sentence]. */
+const DRIVE_REASONS: Record<string, [string, string]> = {
+  insufficientFilePermissions: ['not_permitted', 'Non hai il permesso di farlo su questo file.'],
+  insufficientParentPermissions: ['not_permitted', 'Non puoi aggiungere file in questa cartella: è in sola lettura per te.'],
+  cannotDownloadFile: ['not_permitted', 'Il proprietario non permette di scaricare questo file: aprilo in Drive.'],
+  exportSizeLimitExceeded: ['invalid_params', 'File Google troppo grande da esportare: aprilo in Drive.'],
+  storageQuotaExceeded: ['not_permitted', 'Lo spazio di Google Drive è pieno.'],
+  teamDriveFileLimitExceeded: ['not_permitted', 'Il drive condiviso ha troppi file.'],
+  fileNotDownloadable: ['invalid_params', 'Questo file non si scarica: aprilo in Drive.']
+}
 
 const VIEWS: View[] = ['mydrive', 'recent', 'shared', 'starred', 'drives', 'search']
 const ID = /^[A-Za-z0-9_-]{1,200}$/
@@ -43,9 +58,24 @@ export function jsonOnly<T>(value: T): T {
 /** Tests: where downloads go, and the clipboard. */
 let downloadsDir: (() => Promise<string>) | null = null
 let clipboard = copyToClipboard
-export function useTestHooks(hooks: { downloads?: () => Promise<string>; clipboard?: typeof copyToClipboard }): void {
+/** Tests: the pauses between tries, shorter. */
+let waitFor: ((ms: number) => Promise<unknown>) | null = null
+export function useTestHooks(hooks: { downloads?: () => Promise<string>; clipboard?: typeof copyToClipboard; pause?: (ms: number) => Promise<unknown> }): void {
   if (hooks.downloads) downloadsDir = hooks.downloads
   if (hooks.clipboard) clipboard = hooks.clipboard
+  if (hooks.pause) waitFor = hooks.pause
+}
+
+/** The codes of the plugin's own errors: their text is already for the person. */
+const OURS = new Set(['invalid_params', 'not_permitted', 'unavailable', 'rate_limited', 'action_failed', 'conflict'])
+
+/** Any failure as a sentence in Italian: ours as they are, the disk's in words, the rest `fallback`. */
+export function inWords(e: unknown, fallback: string): Fail {
+  const x = e as Fail
+  if (x && OURS.has(String(x.code))) return x
+  if (x?.code === 'ENOSPC') return fail('action_failed', 'Il disco è pieno.')
+  if (x?.code === 'EACCES' || x?.code === 'EPERM') return fail('not_permitted', 'Non ho il permesso di scrivere in quella cartella.')
+  return fail('action_failed', fallback)
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -88,7 +118,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function setup(): Promise<Setup> {
     const a = await stored<{ clientId?: string } | null>(APP_KEY, (v) => !!v && typeof v === 'object', null)
     const has = !!(await app())
-    return { hasApp: has, clientId: a?.clientId ?? null, canStore: await canStore(), accounts: await accounts() }
+    return { hasApp: has, clientId: a?.clientId ?? null, canStore: await canStore(), accounts: await accounts(), canCopyFiles: process.platform === 'darwin' }
   }
 
   /** Writes to the account list one at a time. */
@@ -169,8 +199,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (response.status === 401) return fail('not_permitted', 'Google ha rifiutato la sessione: togli l\'account e aggiungilo di nuovo.', 401)
     if (response.status === 403 && /accessNotConfigured|SERVICE_DISABLED/i.test(reason + message))
       return fail('not_permitted', 'La Google Drive API non è attiva nel progetto Google Cloud dell\'app OAuth. Attivala (API e servizi, Libreria, Google Drive API), poi riprova.', 403)
-    if (response.status === 403 && /insufficient/i.test(reason + message)) return fail('not_permitted', 'Questo account non ha dato l\'accesso a Drive: toglilo e aggiungilo di nuovo.', 403)
-    if (response.status === 403 || response.status === 429) return fail('rate_limited', `Google Drive: ${message || 'troppe richieste, riprova tra poco.'}`, response.status)
+    // The account did not give the Drive scope (not a file's own permissions).
+    if (response.status === 403 && (reason === 'insufficientPermissions' || /insufficient authentication scopes/i.test(message)))
+      return fail('not_permitted', 'Questo account non ha dato l\'accesso a Drive: toglilo e aggiungilo di nuovo.', 403)
+    const said = DRIVE_REASONS[reason]
+    if (said) return fail(said[0], said[1], response.status)
+    if (response.status === 429 || /rateLimit/i.test(reason)) return fail('rate_limited', 'Google Drive: troppe richieste, riprova tra poco.', response.status)
+    if (response.status === 403) return fail('not_permitted', `Google Drive non lo permette${message ? `: ${message}` : '.'}`, 403)
     if (response.status === 404) return fail('invalid_params', 'Questo file non c\'è più, o questo account non lo vede.', 404)
     return fail('action_failed', `Google Drive ha risposto ${response.status}${message ? `: ${message}` : ''}.`, response.status)
   }
@@ -314,7 +349,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const query = typeof input.query === 'string' ? input.query.trim().slice(0, 200) : ''
     if (view === 'search' && !folder && !query) return { items: [], next: null, loadedAt: Date.now() }
-    const ask: ListAsk = { view, folder, drive, query, pageToken }
+    // A folder opened through a shortcut: its own shared drive (or none), not the shortcut's.
+    let inDrive = drive
+    if (folder && !drive && input.findDrive === true) {
+      const f = await json<{ driveId?: string }>(await call(a.id, `${API}/files/${encodeURIComponent(folder)}`, { query: { fields: 'driveId', supportsAllDrives: 'true' } }))
+      inDrive = typeof f.driveId === 'string' && isId(f.driveId) ? f.driveId : null
+    }
+    const ask: ListAsk = { view, folder, drive: inDrive, query, pageToken }
     const r = await json<{ files?: unknown[]; nextPageToken?: string }>(await call(a.id, `${API}/files`, { query: listQuery(ask) }))
     return { items: (r.files ?? []).map(toItem).filter((f) => f.id), next: r.nextPageToken ?? null, loadedAt: Date.now() }
   })
@@ -347,21 +388,40 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { src: null }
   })
 
-  /** The bytes of a file: its own, or a Google file exported (PDF, a sheet as Excel). */
-  async function bytesOf(accountId: string, d: Details, max: number): Promise<{ data: Buffer; name: string }> {
+  /** The request of a file's bytes: its own, or a Google file exported (PDF, a sheet as Excel). */
+  async function fetchBytes(accountId: string, d: Details, max: number, timeoutMs: number): Promise<{ response: Response; name: string }> {
     if (d.folder) throw fail('invalid_params', 'Una cartella non si scarica da qui: aprila in Drive.')
     const ex = exportFor(d.mime)
     if (!ex && isGoogleType(d.mime)) throw fail('invalid_params', 'Questo tipo di file Google non si scarica: aprilo in Drive.')
-    if (d.size !== null && d.size > max) throw fail('invalid_params', `File troppo grande (oltre ${Math.round(max / 1048576)} MB): aprilo in Drive.`)
+    if (d.size !== null && d.size > max) throw tooBig(max)
     const id = encodeURIComponent(d.target ?? d.id)
-    const r = ex
-      ? await call(accountId, `${API}/files/${id}/export`, { query: { mimeType: ex.mime }, timeoutMs: 110_000 })
-      : await call(accountId, `${API}/files/${id}`, { query: { alt: 'media', supportsAllDrives: 'true' }, timeoutMs: 110_000 })
-    const data = Buffer.from(await r.arrayBuffer())
-    if (data.length > max) throw fail('invalid_params', `File troppo grande (oltre ${Math.round(max / 1048576)} MB): aprilo in Drive.`)
+    const response = ex
+      ? await call(accountId, `${API}/files/${id}/export`, { query: { mimeType: ex.mime }, timeoutMs })
+      : await call(accountId, `${API}/files/${id}`, { query: { alt: 'media', supportsAllDrives: 'true' }, timeoutMs })
     const base = cleanName(d.name)
-    const name = ex && !base.toLowerCase().endsWith(`.${ex.ext}`) ? `${base}.${ex.ext}` : base
-    return { data, name }
+    const name = ex && !base.toLowerCase().endsWith(`.${ex.ext}`) ? cleanName(`${base}.${ex.ext}`) : base
+    return { response, name }
+  }
+
+  const tooBig = (max: number) => fail('invalid_params', `File troppo grande (oltre ${Math.round(max / 1048576)} MB): aprilo in Drive.`)
+
+  /** The body of a response, read in pieces; more than `max` bytes stops it. */
+  async function* pieces(response: Response, max: number): AsyncGenerator<Uint8Array> {
+    const reader = response.body?.getReader()
+    if (!reader) return
+    let got = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        got += value.length
+        if (got > max) throw tooBig(max)
+        yield value
+      }
+    } finally {
+      reader.releaseLock()
+      if (got > max) await response.body?.cancel().catch(() => undefined)
+    }
   }
 
   async function downloads(): Promise<string> {
@@ -371,27 +431,43 @@ export default function activate(orca: OrcaWorkerApi): void {
     return join(homedir(), 'Downloads')
   }
 
-  serve('file.download', async (input) => {
-    const a = await account(input.accountId)
-    if (!isId(input.id)) throw fail('invalid_params', 'File non valido.')
-    const d = await details(a.id, input.id)
-    const { data, name } = await bytesOf(a.id, d, DOWNLOAD_MAX)
-    const { mkdir, stat, writeFile } = await import('node:fs/promises')
+  /** Saves the file in Download as it comes (no copy in memory); never over a file already there. */
+  async function saveDownload(accountId: string, id: string): Promise<{ name: string; folder: string }> {
+    const d = await details(accountId, id)
+    const { response, name } = await fetchBytes(accountId, d, DOWNLOAD_MAX, JOB_MS)
+    const { mkdir, open, stat, unlink } = await import('node:fs/promises')
     const { join } = await import('node:path')
     const dir = await downloads()
     await mkdir(dir, { recursive: true })
-    // "wx": never over a file already there, even one that appeared meanwhile.
     for (let tries = 0; ; tries++) {
       const free = await freeName(name, async (n) => !!(await stat(join(dir, n)).catch(() => null)))
+      let file: Awaited<ReturnType<typeof open>>
       try {
-        await writeFile(join(dir, free), data, { flag: 'wx' })
-        log(`downloaded ${data.length} bytes`)
-        return { name: free, folder: 'Download' }
+        // "wx": never over a file there, even one that appeared meanwhile.
+        file = await open(join(dir, free), 'wx')
       } catch (e) {
-        if ((e as { code?: string }).code !== 'EEXIST' || tries > 3) throw fail('action_failed', `Non riesco a salvare in Download: ${(e as Error).message}`)
+        if ((e as { code?: string }).code === 'EEXIST' && tries < 3) continue
+        await response.body?.cancel().catch(() => undefined)
+        throw inWords(e, 'Non riesco a salvare in Download.')
       }
+      let bytes = 0
+      try {
+        for await (const piece of pieces(response, DOWNLOAD_MAX)) {
+          await file.write(piece)
+          bytes += piece.length
+        }
+        await file.close()
+      } catch (e) {
+        // Half a file is no file: it goes, and so does the connection.
+        await response.body?.cancel().catch(() => undefined)
+        await file.close().catch(() => undefined)
+        await unlink(join(dir, free)).catch(() => undefined)
+        throw inWords(e, 'Il download si è interrotto. Riprova.')
+      }
+      log(`downloaded ${bytes} bytes`)
+      return { name: free, folder: 'Download' }
     }
-  })
+  }
 
   const copiesDir = async () => {
     const { tmpdir } = await import('node:os')
@@ -402,15 +478,44 @@ export default function activate(orca: OrcaWorkerApi): void {
   void copiesDir().then((d) => clearCopies(d)).catch(() => undefined)
 
   /** The file itself on the clipboard (macOS): paste it in Orca, Finder, Mail or a chat. */
+  async function copyFile(accountId: string, id: string): Promise<{ name: string }> {
+    const d = await details(accountId, id)
+    const { response, name } = await fetchBytes(accountId, d, COPY_MAX, JOB_MS)
+    const parts: Uint8Array[] = []
+    for await (const piece of pieces(response, COPY_MAX)) parts.push(piece)
+    const done = await clipboard(name, [{ name, data: Buffer.concat(parts) }], await copiesDir()).catch((e) => {
+      throw inWords(e, 'Il file non è andato negli appunti. Usa Scarica.')
+    })
+    if (!done.files) throw fail('action_failed', 'Il file non è andato negli appunti. Usa Scarica.')
+    return { name }
+  }
+
+  /**
+   * A download or a copy runs in the background, as long as the file needs: the answer is a job
+   * id at once, and the panel hears `job.done` with the result (a panel request ends after 2 min).
+   */
+  function job(work: () => Promise<Record<string, unknown>>): { jobId: string } {
+    const jobId = randomBytes(8).toString('hex')
+    work().then(
+      (result) => orca.panels.post('job.done', { jobId, ...result }),
+      (e: Error) => orca.panels.post('job.done', { jobId, error: inWords(e, 'Non riuscito: riprova.').message })
+    )
+    return { jobId }
+  }
+
+  serve('file.download', async (input) => {
+    const a = await account(input.accountId)
+    if (!isId(input.id)) throw fail('invalid_params', 'File non valido.')
+    const id = input.id
+    return job(() => saveDownload(a.id, id))
+  })
+
   serve('file.copy', async (input) => {
     const a = await account(input.accountId)
     if (!isId(input.id)) throw fail('invalid_params', 'File non valido.')
     if (process.platform !== 'darwin') throw fail('invalid_params', 'Copiare un file si può solo su macOS. Usa Scarica.')
-    const d = await details(a.id, input.id)
-    const { data, name } = await bytesOf(a.id, d, COPY_MAX)
-    const done = await clipboard(name, [{ name, data }], await copiesDir())
-    if (!done.files) throw fail('action_failed', 'Il file non è andato negli appunti. Usa Scarica.')
-    return { name }
+    const id = input.id
+    return job(() => copyFile(a.id, id))
   })
 
   serve('text.copy', async (input) => {
@@ -445,6 +550,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (u) clearTimeout(u.timer)
     uploads.delete(id)
   }
+  /** Dropped when no piece comes for a while (a panel closed half way). */
+  const idle = (id: string) => {
+    const t = setTimeout(() => uploads.delete(id), UPLOAD_IDLE_MS)
+    // The worker stays up for Orca anyway: the timer alone must not keep the process alive.
+    ;(t as unknown as { unref?: () => void }).unref?.()
+    return t
+  }
 
   serve('upload.start', async (input) => {
     const a = await account(input.accountId)
@@ -454,9 +566,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!parent) throw fail('invalid_params', 'Cartella non valida.')
     if (!name) throw fail('invalid_params', 'Il file non ha un nome.')
     if (!Number.isInteger(size) || size < 0 || size > UPLOAD_MAX) throw fail('invalid_params', `File fino a ${UPLOAD_MAX / 1048576} MB.`)
+    if (uploads.size >= UPLOADS_OPEN) throw fail('conflict', 'Altri caricamenti sono in corso: riprova tra poco.')
     const mime = typeof input.mime === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(input.mime) ? input.mime : 'application/octet-stream'
     const id = randomBytes(8).toString('hex')
-    uploads.set(id, { accountId: a.id, parent, name, mime, size, parts: [], got: 0, timer: setTimeout(() => uploads.delete(id), UPLOAD_IDLE_MS) })
+    uploads.set(id, { accountId: a.id, parent, name, mime, size, parts: [], got: 0, timer: idle(id) })
     return { uploadId: id }
   })
 
@@ -472,6 +585,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     u.parts.push(buf)
     u.got += buf.length
+    clearTimeout(u.timer)
+    u.timer = idle(id)
     return { ok: true }
   })
 
@@ -487,36 +602,53 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!u) throw fail('conflict', 'Questo caricamento non è più aperto.')
     drop(id)
     if (u.got !== u.size) throw fail('invalid_params', 'Il file non è arrivato intero.')
+    // One copy of the file from here on: the pieces go.
     const data = Buffer.concat(u.parts)
-    send(id, u, data).then(
+    u.parts = []
+    const meta = { accountId: u.accountId, parent: u.parent, name: u.name, mime: u.mime }
+    send(id, meta, data).then(
       (item) => {
         log(`uploaded ${data.length} bytes`)
         orca.panels.post('upload.done', { uploadId: id, item })
       },
-      (e: Error) => orca.panels.post('upload.done', { uploadId: id, error: e.message })
+      (e: Error) => orca.panels.post('upload.done', { uploadId: id, error: inWords(e, 'Il caricamento non è riuscito. Riprova.').message })
     )
     return { ok: true }
   })
 
   const UPLOAD_FIELDS = 'id,name,mimeType,size,modifiedTime,owners(displayName,me),shared,starred,webViewLink,hasThumbnail,driveId'
+  /** A failure worth one more try: the network, or Google's own trouble (5xx). */
+  const retryable = (e: Fail) => e.code === 'unavailable' || (e.status ?? 0) >= 500
+  /** Google forgets a session after a week, or drops one it cannot finish: say so, not "no file". */
+  const expired = (e: unknown) => ((e as Fail).status === 404 || (e as Fail).status === 410 ? fail('action_failed', 'Il caricamento è scaduto su Google: caricalo di nuovo.') : null)
+  const pause = (ms: number) => (waitFor ? waitFor(ms) : new Promise((r) => setTimeout(r, ms)))
+  /** "bytes=0-8388607" -> 8388608: where the next piece starts; no header = nothing kept yet. */
+  const nextByte = (range: string | null) => {
+    const m = /bytes=0-(\d+)/.exec(range ?? '')
+    return m ? Number(m[1]) + 1 : 0
+  }
 
-  async function send(uploadId: string, u: Upload, data: Buffer): Promise<Item> {
+  async function send(uploadId: string, u: { accountId: string; parent: string; name: string; mime: string }, data: Buffer): Promise<Item> {
     const meta = JSON.stringify({ name: u.name, parents: [u.parent] })
     const query = { supportsAllDrives: 'true', fields: UPLOAD_FIELDS }
     if (data.length <= SIMPLE_MAX) {
       const boundary = `drive-orca-${randomBytes(8).toString('hex')}`
       const head = Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${u.mime}\r\n\r\n`)
       const tail = Buffer.from(`\r\n--${boundary}--`)
-      const r = await call(u.accountId, `${UPLOAD_API}/files`, {
-        method: 'POST',
-        query: { ...query, uploadType: 'multipart' },
-        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-        body: Buffer.concat([head, data, tail]),
-        timeoutMs: 110_000
-      })
-      return toItem(await r.json())
+      const body = Buffer.concat([head, data, tail])
+      for (let tries = 0; ; tries++) {
+        try {
+          const r = await call(u.accountId, `${UPLOAD_API}/files`, { method: 'POST', query: { ...query, uploadType: 'multipart' }, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body, timeoutMs: 110_000 })
+          return toItem(await r.json())
+        } catch (e) {
+          // A timeout may have made the file anyway: only Google's own errors are tried again.
+          if (tries >= 2 || ((e as Fail).status ?? 0) < 500) throw e
+          await pause(1000 * 2 ** tries)
+        }
+      }
     }
-    // Resumable: a session, then pieces of 8 MB (a multiple of 256 KB, as Drive asks).
+    // Resumable: a session, then pieces of 8 MB (a multiple of 256 KB, as Drive asks), each from
+    // the byte Drive says it has.
     const start = await call(u.accountId, `${UPLOAD_API}/files`, {
       method: 'POST',
       query: { ...query, uploadType: 'resumable' },
@@ -525,25 +657,50 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
     const session = start.headers.get('location')
     if (!session || !session.startsWith(UPLOAD_API)) throw fail('action_failed', 'Google non ha aperto il caricamento.')
-    for (let at = 0; at < data.length; at += RESUMABLE_PIECE) {
-      const end = Math.min(data.length, at + RESUMABLE_PIECE)
-      let r: Response | null = null
-      for (let tries = 0; tries < 3 && !r; tries++) {
+    await start.arrayBuffer().catch(() => undefined)
+    const total = data.length
+    let at = 0
+    let failures = 0
+    for (;;) {
+      const end = Math.min(total, at + RESUMABLE_PIECE)
+      let r: Response
+      /** This answer is the status asked after a failure: that failure is already counted. */
+      let afterError = false
+      try {
         r = await call(u.accountId, session, {
           method: 'PUT',
-          headers: { 'Content-Range': `bytes ${at}-${end - 1}/${data.length}` },
-          body: data.subarray(at, end),
+          headers: at < total ? { 'Content-Range': `bytes ${at}-${end - 1}/${total}` } : { 'Content-Range': `bytes */${total}` },
+          body: at < total ? data.subarray(at, end) : Buffer.from(''),
           timeoutMs: 110_000,
           also: 308
-        }).catch((e: Fail) => {
-          if (tries === 2 || e.code !== 'unavailable') throw e
-          return null
         })
+      } catch (e) {
+        if (expired(e)) throw expired(e)
+        if (!retryable(e as Fail) || ++failures > 5) throw e
+        await pause(1000 * 2 ** Math.min(failures, 4))
+        // Where Drive is now: the piece may have arrived in part, or whole.
+        try {
+          r = await call(u.accountId, session, { method: 'PUT', headers: { 'Content-Range': `bytes */${total}` }, body: Buffer.from(''), timeoutMs: 30_000, also: 308 })
+          afterError = true
+        } catch (again) {
+          if (expired(again)) throw expired(again)
+          if (!retryable(again as Fail)) throw again
+          continue
+        }
       }
-      orca.panels.post('upload.progress', { uploadId, at: end, size: data.length })
-      // 308: Drive wants the next piece; 200/201: the file is there.
-      if (r && (r.status === 200 || r.status === 201)) return toItem(await r.json())
+      // 200/201: the file is there.
+      if (r.status === 200 || r.status === 201) return toItem(await r.json())
+      // 308: Drive wants more, from the byte after its Range.
+      await r.arrayBuffer().catch(() => undefined)
+      const next = nextByte(r.headers.get('range'))
+      // No step forward (the same Range, or none): a pause, and at most 5 times in a row.
+      if (next > at) failures = 0
+      else if (afterError) {
+        // Counted as a network failure already: the next piece goes now.
+      } else if (++failures > 5) throw fail('action_failed', 'Google non ha confermato il caricamento.')
+      else await pause(1000 * 2 ** Math.min(failures, 4))
+      at = Math.min(next, total)
+      orca.panels.post('upload.progress', { uploadId, at, size: total })
     }
-    throw fail('action_failed', 'Google non ha confermato il caricamento.')
   }
 }

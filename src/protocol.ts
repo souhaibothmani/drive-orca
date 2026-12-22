@@ -10,6 +10,8 @@ export type Setup = {
   /** False when Orca cannot keep secrets in the system keychain on this computer. */
   canStore: boolean
   accounts: Account[]
+  /** "Copia file" puts the file itself on the clipboard: macOS only. */
+  canCopyFiles: boolean
 }
 
 /** The lists the panel shows. A folder is browsed with `folder` (and `drive` inside a shared drive). */

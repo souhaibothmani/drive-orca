@@ -85,8 +85,9 @@ export const home = (view = 'mydrive') => ({ view, path: [] })
 
 /** Into a folder (or a shared drive, or a shortcut's target) from the current place. */
 export function enter(nav, item) {
-  const id = item.target ?? item.id
-  return { view: nav.view, path: [...nav.path, { id, name: item.name, drive: item.drive ?? null }] }
+  // A shortcut's own drive is not its target's: the worker finds the target's (`find`).
+  if (item.target) return { view: nav.view, path: [...nav.path, { id: item.target, name: item.name, drive: null, find: true }] }
+  return { view: nav.view, path: [...nav.path, { id: item.id, name: item.name, drive: item.drive ?? null }] }
 }
 
 /** Back to a crumb: -1 is the view itself. */
@@ -102,7 +103,7 @@ export function checkNav(kept) {
   const path = kept.path
     .filter((c) => c && typeof c.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(c.id) && typeof c.name === 'string')
     .slice(0, 30)
-    .map((c) => ({ id: c.id, name: c.name.slice(0, 200), drive: typeof c.drive === 'string' ? c.drive : null }))
+    .map((c) => ({ id: c.id, name: c.name.slice(0, 200), drive: typeof c.drive === 'string' ? c.drive : null, ...(c.find === true ? { find: true } : {}) }))
   return { view: kept.view, path }
 }
 
@@ -124,5 +125,5 @@ export function newFolderParent(nav) {
   return nav.view === 'mydrive' ? { parent: 'root', name: 'Il mio Drive' } : null
 }
 
-/** "3 file", "1 file"; an upload line: "report.pdf · 40%". */
+/** How much of a file is sent, in whole percent (an empty file is done). */
 export const percent = (done, total) => (total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 100)

@@ -1,5 +1,6 @@
 // From what the Drive API (v3) answers to what the panel shows, and the queries for each list.
 // Pure functions: the worker does the calls, the tests run these on invented data.
+import { safeName } from './clip.ts'
 import type { Details, Item, Kind, View } from './protocol'
 
 export const API = 'https://www.googleapis.com/drive/v3'
@@ -192,13 +193,5 @@ export async function freeName(name: string, taken: (n: string) => Promise<boole
   return candidate
 }
 
-/** A file name with no path in it and no character Finder refuses; keeps the extension. */
-export function cleanName(name: string, fallback = 'file'): string {
-  const clean = String(name ?? '')
-    .normalize('NFC')
-    .replace(/[/\\:\0-\x1f]/g, '_')
-    .trim()
-    .replace(/^\.+/, '')
-    .slice(0, 200)
-  return clean || fallback
-}
+/** A file name with no path in it, no character Finder refuses, at most 200 bytes, extension kept (clip.ts). */
+export const cleanName = (name: string, fallback = 'file') => safeName(name, fallback)

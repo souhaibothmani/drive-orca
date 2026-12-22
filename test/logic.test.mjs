@@ -22,7 +22,8 @@ test('the folder path: in, up, the open folder; a kept path is checked', () => {
   let n = home()
   n = enter(n, { id: 'f1', name: 'Clienti', drive: null })
   n = enter(n, { id: 's1', target: 'f9', name: 'Acme', drive: 'd1' })
-  assert.deepEqual(openFolder(n), { id: 'f9', name: 'Acme', drive: 'd1' })
+  // Through a shortcut: the target, and its drive found by the worker (not the shortcut's).
+  assert.deepEqual(openFolder(n), { id: 'f9', name: 'Acme', drive: null, find: true })
   assert.deepEqual(upTo(n, 0).path.map((c) => c.id), ['f1'])
   assert.deepEqual(upTo(n, -1).path, [])
   assert.deepEqual(checkNav({ view: 'nope', path: [] }), home())

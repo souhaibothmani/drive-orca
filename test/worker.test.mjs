@@ -56,6 +56,7 @@ function fakeGoogle() {
     if (u.host === 'lh3.googleusercontent.com') return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'Content-Type': 'image/png' } })
     if (u.pathname === '/drive/v3/files/f2') return json({ id: 'f2', name: 'Contratto.pdf', mimeType: 'application/pdf', size: '4', owners: [{ me: true }], hasThumbnail: true })
     if (u.pathname === '/drive/v3/files/g1') return json({ id: 'g1', name: 'Piano', mimeType: 'application/vnd.google-apps.document', owners: [{ me: true }] })
+    if (u.pathname === '/drive/v3/files/sc1') return json({ driveId: 'd7' })
     if (u.pathname === '/drive/v3/files/big') return json({ id: 'big', name: 'Video.mp4', mimeType: 'video/mp4', size: String(900 * 1048576) })
     if (u.pathname === '/upload/drive/v3/files' && u.searchParams.get('uploadType') === 'multipart') {
       google.uploaded.push({ kind: 'multipart', bytes: body.length })
@@ -66,8 +67,21 @@ function fakeGoogle() {
     if (u.pathname === '/upload/drive/v3/files' && u.searchParams.get('upload_id') === 's1') {
       const range = headers['Content-Range']
       google.uploaded.push({ kind: 'piece', range, bytes: body.length })
-      const [, , end, total] = /bytes (\d+)-(\d+)\/(\d+)/.exec(range).map(Number)
-      if (end + 1 < total) return new Response('', { status: 308 })
+      // "bytes */N": where are we.
+      const ask = /bytes \*\/(\d+)/.exec(range)
+      if (ask) return new Response('', { status: 308, headers: google.kept ? { range: `bytes=0-${google.kept - 1}` } : {} })
+      const [, start, end, total] = /bytes (\d+)-(\d+)\/(\d+)/.exec(range).map(Number)
+      if (google.dropOnce && start > 0) {
+        google.dropOnce = false
+        google.kept = start + 1048576
+        throw new TypeError('fetch failed')
+      }
+      // A Drive that never moves on: the same Range every time.
+      if (google.stall) return new Response('', { status: 308, headers: { range: 'bytes=0-1048575' } })
+      // Drive keeps part of a piece at times: the first piece only up to 4 MB.
+      const keep = start === 0 && google.partial ? 4 * 1048576 : end + 1
+      google.kept = keep
+      if (keep < total) return new Response('', { status: 308, headers: { range: `bytes=0-${keep - 1}` } })
       return json({ id: 'up2', name: 'grande.bin', mimeType: 'application/octet-stream', size: String(total) })
     }
     return json({ error: { message: 'no route ' + u.pathname } }, 404)
@@ -108,7 +122,8 @@ beforeEach(async () => {
   fakeGoogle()
   downloadsAt = await mkdtemp(join(tmpdir(), 'drive-test-'))
   clips = []
-  useTestHooks({ downloads: async () => downloadsAt, clipboard: async (text, files) => (clips.push({ text, files }), { files: files.length > 0 }) })
+  // Pauses between tries take no time here.
+  useTestHooks({ downloads: async () => downloadsAt, clipboard: async (text, files) => (clips.push({ text, files }), { files: files.length > 0 }), pause: async () => {} })
 })
 
 test('set-up: the client id is checked, the secret goes to the keychain only; no keychain, no save', async () => {
@@ -174,16 +189,27 @@ test('preview: Drive thumbnail at a bigger size, as a data address', async () =>
   assert.ok(calls.some((c) => c.host === 'lh3.googleusercontent.com' && c.path.endsWith('=s800') && c.auth))
 })
 
-test('download: the file to Download, never over one there; a Google doc as PDF; too big refused', async () => {
+/** A download or a copy: the job id at once, then its job.done. */
+async function jobOf(o, name, input) {
+  const { jobId } = await o.ask(name, input)
+  for (let i = 0; i < 400; i++) {
+    const p = o.posts.find((x) => x.event === 'job.done' && x.payload.jobId === jobId)
+    if (p) return p.payload
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  throw new Error('no job.done')
+}
+
+test('download: in the background to Download, never over one there; a Google doc as PDF; too big refused', async () => {
   const o = await signedIn()
-  const a = await o.ask('file.download', { accountId: ACCT, id: 'f2' })
-  const b = await o.ask('file.download', { accountId: ACCT, id: 'f2' })
+  const a = await jobOf(o, 'file.download', { accountId: ACCT, id: 'f2' })
+  const b = await jobOf(o, 'file.download', { accountId: ACCT, id: 'f2' })
   assert.deepEqual([a.name, b.name], ['Contratto.pdf', 'Contratto (2).pdf'])
   assert.deepEqual([...(await readFile(join(downloadsAt, 'Contratto.pdf')))], [1, 2, 3, 4])
-  const g = await o.ask('file.download', { accountId: ACCT, id: 'g1' })
+  const g = await jobOf(o, 'file.download', { accountId: ACCT, id: 'g1' })
   assert.equal(g.name, 'Piano.pdf')
   assert.equal(calls.find((c) => c.path.endsWith('/g1/export')).query.mimeType, 'application/pdf')
-  await assert.rejects(o.ask('file.download', { accountId: ACCT, id: 'big' }), /troppo grande/)
+  assert.match((await jobOf(o, 'file.download', { accountId: ACCT, id: 'big' })).error, /troppo grande/)
   assert.deepEqual((await readdir(downloadsAt)).sort(), ['Contratto (2).pdf', 'Contratto.pdf', 'Piano.pdf'])
   await rm(downloadsAt, { recursive: true, force: true })
 })
@@ -193,7 +219,7 @@ test('copy: a link as text; a file on the clipboard (macOS only)', async () => {
   await o.ask('text.copy', { text: 'https://drive.google.com/file/d/f2/view' })
   assert.equal(clips[0].text, 'https://drive.google.com/file/d/f2/view')
   if (process.platform === 'darwin') {
-    const r = await o.ask('file.copy', { accountId: ACCT, id: 'f2' })
+    const r = await jobOf(o, 'file.copy', { accountId: ACCT, id: 'f2' })
     assert.equal(r.name, 'Contratto.pdf')
     assert.equal(clips[1].files[0].data.length, 4)
   } else await assert.rejects(o.ask('file.copy', { accountId: ACCT, id: 'f2' }), /solo su macOS/)
@@ -208,8 +234,8 @@ test('new folder: in the folder asked, a name required', async () => {
   await assert.rejects(o.ask('folder.create', { accountId: ACCT, parent: 'root', name: '  ' }), (e) => e.code === 'invalid_params')
 })
 
-const waitFor = async (o, event) => {
-  for (let i = 0; i < 200; i++) {
+const waitFor = async (o, event, ms = 1000) => {
+  for (let i = 0; i < ms / 5; i++) {
     const p = o.posts.find((x) => x.event === event)
     if (p) return p.payload
     await new Promise((r) => setTimeout(r, 5))
@@ -242,7 +268,76 @@ test('upload, big: a resumable session in 8 MB pieces; 308 means go on', async (
   assert.equal(done.error, undefined)
   assert.equal(done.item.size, size)
   assert.deepEqual(google.uploaded.map((u) => u.range), ['bytes 0-8388607/9437184', 'bytes 8388608-9437183/9437184'])
+})
+
+test('upload, big: a part kept by Drive and a dropped line resume from the byte Drive says', async () => {
+  const o = await signedIn()
+  google.partial = true
+  // The second piece is lost on the way once: the worker asks where Drive is, then goes on.
+  google.dropOnce = true
+  const size = 9 * 1048576
+  const { uploadId } = await o.ask('upload.start', { accountId: ACCT, parent: 'root', name: 'grande.bin', size })
+  const piece = Buffer.alloc(1048576, 7).toString('base64')
+  for (let i = 0; i < 9; i++) await o.ask('upload.part', { uploadId, index: i, data: piece })
+  await o.ask('upload.finish', { uploadId })
+  const done = await waitFor(o, 'upload.done', 4000)
+  assert.equal(done.error, undefined, done.error)
+  assert.deepEqual(google.uploaded.map((u) => u.range), [
+    'bytes 0-8388607/9437184',
+    'bytes 4194304-9437183/9437184',
+    'bytes */9437184',
+    'bytes 5242880-9437183/9437184'
+  ])
   assert.ok(o.posts.some((p) => p.event === 'upload.progress' && p.payload.uploadId === uploadId))
+})
+
+test('errors: a read-only folder and a scope not given are told apart', async () => {
+  const o = await signedIn()
+  google.status['/upload/drive/v3/files'] = { code: 403, reason: 'insufficientParentPermissions' }
+  const { uploadId } = await o.ask('upload.start', { accountId: ACCT, parent: 'f1', name: 'a.txt', size: 1 })
+  await o.ask('upload.part', { uploadId, index: 0, data: 'YQ==' })
+  await o.ask('upload.finish', { uploadId })
+  assert.match((await waitFor(o, 'upload.done')).error, /sola lettura/)
+  google.status['/drive/v3/files'] = { code: 403, reason: 'insufficientPermissions' }
+  await assert.rejects(o.ask('files.list', { accountId: ACCT, view: 'recent' }), /aggiungilo di nuovo/)
+  google.status['/drive/v3/files'] = { code: 403, reason: 'userRateLimitExceeded' }
+  await assert.rejects(o.ask('files.list', { accountId: ACCT, view: 'recent' }), (e) => e.code === 'rate_limited')
+  // A failure that is not ours comes out in Italian, the disk's in words.
+  const { inWords } = await import('../src/worker.ts')
+  assert.equal(inWords(Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' }), 'x').message, 'Il disco è pieno.')
+  assert.equal(inWords(Object.assign(new Error('The operation was aborted due to timeout'), { code: 23 }), 'Il download si è interrotto. Riprova.').message, 'Il download si è interrotto. Riprova.')
+})
+
+test('a folder opened through a shortcut: its own drive is looked up', async () => {
+  const o = await signedIn()
+  await o.ask('files.list', { accountId: ACCT, view: 'mydrive', folder: 'f2', findDrive: true })
+  assert.equal(calls[0].query.fields, 'driveId')
+  assert.equal(calls[1].query.corpora, undefined)
+  calls.length = 0
+  // A target in a shared drive: listed in that drive.
+  await o.ask('files.list', { accountId: ACCT, view: 'mydrive', folder: 'sc1', findDrive: true })
+  assert.deepEqual([calls[1].query.corpora, calls[1].query.driveId], ['drive', 'd7'])
+})
+
+test('upload, big: a Drive that never moves on ends with an error, not a loop', async () => {
+  const o = await signedIn()
+  google.stall = true
+  const size = 9 * 1048576
+  const { uploadId } = await o.ask('upload.start', { accountId: ACCT, parent: 'root', name: 'grande.bin', size })
+  const piece = Buffer.alloc(1048576, 7).toString('base64')
+  for (let i = 0; i < 9; i++) await o.ask('upload.part', { uploadId, index: i, data: piece })
+  await o.ask('upload.finish', { uploadId })
+  const done = await waitFor(o, 'upload.done', 4000)
+  assert.match(done.error, /non ha confermato/)
+  // One step forward (0 -> 1 MB), then 6 tries from the same byte.
+  assert.equal(google.uploaded.length, 7)
+})
+
+test('two uploads open at most', async () => {
+  const o = await signedIn()
+  await o.ask('upload.start', { accountId: ACCT, parent: 'root', name: 'a', size: 1 })
+  await o.ask('upload.start', { accountId: ACCT, parent: 'root', name: 'b', size: 1 })
+  await assert.rejects(o.ask('upload.start', { accountId: ACCT, parent: 'root', name: 'c', size: 1 }), (e) => e.code === 'conflict')
 })
 
 test('remove: the access goes at Google and from the keychain', async () => {
