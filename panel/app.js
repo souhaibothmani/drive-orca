@@ -4,9 +4,7 @@
 // of a file that slides over it. Files dropped anywhere on the panel are uploaded.
 import { flushKeptNow, keep, kept, loadKept } from './keep.js'
 import * as L from './logic.js'
-
-const CONSOLE_URL = 'https://console.cloud.google.com/apis/library/drive.googleapis.com'
-const CREDENTIALS_URL = 'https://console.cloud.google.com/apis/credentials'
+import { CONSOLE_URL, STEPS, claudePrompt } from './setup.js'
 
 // ---------- icons (Lucide paths) ----------
 
@@ -280,6 +278,15 @@ const copyLink = (f) =>
     toast('Link copiato.')
   })
 
+async function copyPrompt(text) {
+  try {
+    await request('text.copy', { text })
+    toast('Prompt copiato: incollalo in Claude in Chrome.')
+  } catch (e) {
+    toast(why(e))
+  }
+}
+
 async function createFolder(name) {
   const target = L.newFolderParent(nav())
   if (!target) return
@@ -546,15 +553,22 @@ function setupScreen() {
       h('button', { class: 'link', onclick: () => ((S.editApp = true), render()) }, 'Cambia')
     )
   } else {
+    const prompt = claudePrompt()
     app.append(
       h(
-        'ol',
-        { class: 'steps' },
-        h('li', null, 'Apri il progetto Google Cloud della tua app OAuth (puoi usare la stessa del plugin Mail).'),
-        h('li', null, 'Attiva la ', h('button', { class: 'link', onclick: () => openUrl(CONSOLE_URL) }, 'Google Drive API', icon('external', 12)), ' (API e servizi, Libreria).'),
-        h('li', null, 'In ', h('button', { class: 'link', onclick: () => openUrl(CREDENTIALS_URL) }, 'Credenziali', icon('external', 12)), ' copia ID client e secret del client "App desktop".'),
-        h('li', null, 'Incollali qui sotto.')
-      )
+        'div',
+        { class: 'claude' },
+        h('b', null, 'Lascia fare a Claude'),
+        h('p', null, 'Serve solo un account Google. Apri la console in Chrome, apri Claude in Chrome (l\'estensione del browser) e incolla il prompt. Claude crea da zero il progetto "Orca Drive", attiva la Drive API, prepara l\'accesso e ti dà ID client e secret da incollare qui sotto.'),
+        h(
+          'div',
+          { class: 'row-btns' },
+          h('button', { class: 'btn', onclick: () => copyPrompt(prompt) }, icon('copy', 14), 'Copia il prompt'),
+          h('button', { class: 'chip', onclick: () => openUrl(CONSOLE_URL) }, icon('external', 13), 'Apri la console')
+        ),
+        h('details', null, h('summary', null, 'Mostra il prompt'), h('pre', { class: 'prompt' }, prompt))
+      ),
+      h('details', { class: 'by-hand' }, h('summary', null, 'Oppure a mano'), h('ol', { class: 'steps' }, STEPS.map((t) => h('li', null, t))))
     )
     const form = h(
       'form',

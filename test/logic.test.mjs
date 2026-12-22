@@ -41,3 +41,22 @@ test('a drop: into a folder row, else the open folder, else Il mio Drive', () =>
   assert.equal(percent(5, 10), 50)
   assert.equal(percent(0, 0), 100)
 })
+
+test('the prompt for Claude in Chrome: the Drive API, the scope the worker asks for, a Desktop client, no secret sent anywhere', async () => {
+  const { claudePrompt, DRIVE_SCOPE, STEPS } = await import('../panel/setup.js')
+  const { SCOPES } = await import('../src/oauth.ts')
+  const p = claudePrompt()
+  assert.ok(SCOPES.includes(DRIVE_SCOPE))
+  assert.match(p, /"Google Drive API" and enable it/)
+  assert.ok(p.includes(DRIVE_SCOPE))
+  assert.match(p, /"Desktop app"/)
+  assert.match(p, /Do not send the ID or the secret anywhere/)
+  assert.match(p, /from scratch/)
+  assert.match(p, /Create a project named "Orca Drive"/)
+  assert.match(p, /Publish app/)
+  assert.match(p, /Do not change or delete any other project/)
+  assert.ok(!/Orca Mail/.test(p), 'no project of another plugin is assumed')
+  // The worker copies at most 4000 characters.
+  assert.ok(p.length < 4000)
+  assert.ok(STEPS.some((s) => s.includes(DRIVE_SCOPE)))
+})

@@ -25,24 +25,46 @@ The plugin never deletes, moves or renames a file: it has no code for it (a test
 - **Nuova cartella**: in the folder on screen, or in Il mio Drive.
 - The account, the tab and the folder are kept when you switch panels.
 
-## Set up (once)
+## Set up (once, from nothing)
 
-The plugin signs in with your own Google OAuth app, as the Mail plugin does. You can use the same
-app as Mail.
+The plugin signs in with a Google OAuth app of your own. All it needs is a Google account: the
+set-up makes a Google Cloud project "Orca Drive" from scratch. It is free (no payment method).
 
-1. Open [Google Cloud Console](https://console.cloud.google.com/) on the project of your OAuth app.
-2. **API e servizi**, **Libreria**: turn on the **Google Drive API**.
-3. **Credenziali**: copy the **ID client** and the **client secret** of the OAuth client of type
-   "App desktop". No new client or redirect is needed: it signs in on 127.0.0.1, as Mail.
-4. In Orca, open **Drive** in the right sidebar, paste the two, **Salva**.
-5. **Aggiungi account Google**: the browser opens; pick the account and allow. Google may say the
-   app is not verified (it is yours): **Avanzate**, then **Vai a …**. The panel fills in by
+**Let Claude do it**: in the panel, **Copia il prompt**, then **Apri la console**. Open Claude in
+Chrome (the browser extension) on the console and paste the prompt. Claude makes the project,
+turns on the Drive API, sets up the consent screen (published, "In production"), adds the Drive
+scope, makes a "Desktop app" client and gives you its ID and secret. The prompt is in
+`panel/setup.js`.
+
+By hand (the same steps):
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) with your Google account; the
+   first time, accept the terms.
+2. Project picker at the top, **Nuovo progetto**: "Orca Drive", **Crea**, then select it.
+3. **API e servizi**, **Libreria**: "Google Drive API", **Abilita**.
+4. **Google Auth Platform**, **Inizia** (a short wizard): app name "Orca Drive", your e-mail for
+   support and contact, user type **Esterno** (a Workspace account that cannot: **Interno**),
+   accept the user data policy, **Crea**.
+5. **Branding**: home page `https://github.com/souhaibothmani/drive-orca`, privacy
+   `https://github.com/souhaibothmani/drive-orca#privacy`; if asked, add `github.com` to the
+   authorized domains. **Salva**.
+6. **Accesso ai dati**: add the scope `https://www.googleapis.com/auth/drive`, **Salva**.
+7. **Pubblico**: **Pubblica app**, so the status is **In produzione**. In "Test" Google ends the
+   access after 7 days. No verification is needed.
+8. **Client**, **Crea client**: type **App desktop**, name "Orca Drive", **Crea**. Copy the client
+   ID and the client secret now: Google shows the secret only then. No redirect to set: the
+   sign-in comes back on 127.0.0.1.
+
+Then in Orca:
+
+1. Open **Drive** in the right sidebar, paste the client ID and the secret, **Salva**.
+2. **Aggiungi account Google**: the browser opens; pick the account and allow. Google says the app
+   is not verified (it is yours): **Avanzate**, then **Vai a Orca Drive**. The panel fills in by
    itself; if the browser cannot come back, paste the address it landed on.
-6. More accounts: the gear, **Aggiungi un altro account**. The menu at the top switches.
+3. More accounts: the gear, **Aggiungi un altro account**. The menu at the top switches.
 
-The app must be **In production** on its consent screen (as for Mail), or Google ends the access
-after 7 days. The Drive scope (`auth/drive`) is a restricted one: for your own app with your own
-accounts that only means the "not verified" screen at sign-in.
+The Drive scope (`auth/drive`) is a restricted one: for your own app with your own accounts that
+only means the "not verified" screen at sign-in.
 
 ## Install
 

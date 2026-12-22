@@ -582,3 +582,39 @@ select {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
   z-index: 30;
 }
+
+.claude {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.claude p {
+  margin: 6px 0;
+  color: var(--muted);
+}
+.claude .row-btns {
+  margin: 8px 0 4px;
+}
+.setup details {
+  margin: 6px 0;
+}
+.setup summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+.prompt {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 11px/1.45 ui-monospace, Menlo, monospace;
+  background: var(--soft);
+  border-radius: 6px;
+  padding: 8px;
+  max-height: 260px;
+  overflow: auto;
+  user-select: text;
+}
+.by-hand {
+  margin-bottom: 8px;
+}
