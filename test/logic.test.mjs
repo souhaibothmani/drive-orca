@@ -1,7 +1,7 @@
 // panel/logic.js: sizes, dates, the folder path and where a drop goes. Invented data only.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checkNav, dateLabel, dropTarget, enter, home, newFolderParent, openFolder, percent, rowLine, sizeLabel, upTo } from '../panel/logic.js'
+import { VIEWS, actLine, checkLayout, checkNav, dateLabel, dropTarget, enter, home, newFolderParent, openFolder, percent, placeLine, rowLine, sizeLabel, upTo } from '../panel/logic.js'
 
 test('sizes in Italian', () => {
   assert.deepEqual([0, 820, 14 * 1024, 3.2 * 1048576, 1.1 * 1073741824, null].map(sizeLabel), ['0 B', '820 B', '14 KB', '3,2 MB', '1,1 GB', ''])
@@ -16,6 +16,21 @@ test('dates: the time today, ieri, then the day', () => {
   assert.equal(dateLabel(new Date(2025, 2, 3).getTime(), now), '3 mar 2025')
   assert.equal(rowLine({ modified: new Date(2026, 11, 3).getTime(), size: 2048, folder: false, owner: 'Sam Lee' }, now), '3 dic · 2 KB · Sam Lee')
   assert.equal(rowLine({ modified: null, size: null, folder: true, owner: null }, now), '')
+})
+
+test('Home first; the grid first; card lines say what you did, folder lines where they are', () => {
+  assert.equal(VIEWS[0].key, 'home')
+  assert.deepEqual(home(), { view: 'home', path: [] })
+  assert.deepEqual([checkLayout(undefined), checkLayout('list'), checkLayout('tiles')], ['grid', 'list', 'grid'])
+  const now = new Date(2026, 11, 24, 15, 0).getTime()
+  assert.equal(actLine({ act: { verb: 'opened', at: new Date(2026, 11, 24, 11, 22).getTime() } }, now), 'Aperto da te · 11:22')
+  assert.equal(actLine({ act: { verb: 'uploaded', at: new Date(2026, 11, 4).getTime() } }, now), 'Caricato da te · 4 dic')
+  assert.equal(actLine({ act: null, modified: new Date(2026, 11, 3).getTime(), size: 2048, folder: false, owner: null }, now), '3 dic · 2 KB')
+  assert.equal(placeLine({ mine: false, owner: 'Sam Lee', drive: null }), 'in Condivisi con me')
+  assert.equal(placeLine({ mine: false, owner: null, drive: 'd1' }), 'in un Drive condiviso')
+  assert.equal(placeLine({ mine: true, owner: null, drive: null }), 'in Il mio Drive')
+  // From Home a new folder goes in Il mio Drive.
+  assert.deepEqual(newFolderParent(home()), { parent: 'root', name: 'Il mio Drive' })
 })
 
 test('the folder path: in, up, the open folder; a kept path is checked', () => {

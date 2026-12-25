@@ -15,7 +15,7 @@ export type Setup = {
 }
 
 /** The lists the panel shows. A folder is browsed with `folder` (and `drive` inside a shared drive). */
-export type View = 'mydrive' | 'recent' | 'shared' | 'starred' | 'drives' | 'search'
+export type View = 'home' | 'mydrive' | 'recent' | 'shared' | 'starred' | 'drives' | 'search'
 
 /** What a row is, for its icon. */
 export type Kind = 'folder' | 'drive' | 'doc' | 'sheet' | 'slides' | 'form' | 'drawing' | 'pdf' | 'image' | 'video' | 'audio' | 'archive' | 'text' | 'file'
@@ -41,6 +41,10 @@ export type Item = {
   thumb: boolean
   /** The shared drive the item is in, else null. */
   drive: string | null
+  /** The account owns it. */
+  mine: boolean
+  /** What the account last did with it (Home's "Aperto da te · 11:22"); null when nothing known. */
+  act: { verb: 'opened' | 'modified' | 'created' | 'uploaded'; at: number } | null
 }
 
 export type Listing = { items: Item[]; next: string | null; loadedAt: number }

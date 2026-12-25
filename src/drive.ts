@@ -10,10 +10,15 @@ const SHORTCUT = 'application/vnd.google-apps.shortcut'
 
 /** Rows per page. */
 export const PAGE_SIZE = 100
+/** Only what you opened once: Home never fills up with files you never saw. */
+const OPENED = "viewedByMeTime > '1970-01-01T00:00:00'"
+/** Home: the suggested files of a page, and the suggested folders. */
+export const HOME_FILES = 30
+export const HOME_FOLDERS = 8
 
-const FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,owners(displayName,me),shared,starred,webViewLink,hasThumbnail,driveId,shortcutDetails(targetId,targetMimeType)'
+const FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,createdTime,viewedByMeTime,modifiedByMeTime,owners(displayName,me),shared,starred,webViewLink,hasThumbnail,driveId,shortcutDetails(targetId,targetMimeType)'
 export const LIST_FIELDS = `nextPageToken,files(${FILE_FIELDS})`
-export const DETAIL_FIELDS = `${FILE_FIELDS},createdTime,lastModifyingUser(displayName,me),description,capabilities(canAddChildren)`
+export const DETAIL_FIELDS = `${FILE_FIELDS},lastModifyingUser(displayName,me),description,capabilities(canAddChildren)`
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null)
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
@@ -60,6 +65,24 @@ export function exportFor(mime: string): { mime: string; ext: string } | null {
 /** A Google file other than these (a form, a site, a map) has nothing to download. */
 export const isGoogleType = (mime: string) => mime.startsWith('application/vnd.google-apps.')
 
+/** Within this of each other, two times are the same moment (a file made and saved at once). */
+const SAME_MS = 2 * 60_000
+
+/**
+ * What you last did with a file, as Drive's Home says it: opened, modified, made (a Google file)
+ * or uploaded (any other), and when. Null when Drive knows of nothing you did.
+ */
+export function actOf(raw: unknown, mine: boolean, google: boolean): Item['act'] {
+  const f = obj(raw)
+  const viewed = time(f.viewedByMeTime)
+  const changed = time(f.modifiedByMeTime)
+  const created = time(f.createdTime)
+  if (viewed !== null && (changed === null || viewed > changed + SAME_MS)) return { verb: 'opened', at: viewed }
+  if (changed === null) return null
+  if (mine && created !== null && Math.abs(changed - created) < SAME_MS) return { verb: google ? 'created' : 'uploaded', at: changed }
+  return { verb: 'modified', at: changed }
+}
+
 export function toItem(raw: unknown): Item {
   const f = obj(raw)
   let mime = str(f.mimeType) ?? 'application/octet-stream'
@@ -88,7 +111,9 @@ export function toItem(raw: unknown): Item {
     starred: f.starred === true,
     webUrl: str(f.webViewLink),
     thumb: f.hasThumbnail === true,
-    drive: str(f.driveId)
+    drive: str(f.driveId),
+    mine,
+    act: actOf(f, mine, isGoogleType(mime))
   }
 }
 
@@ -110,7 +135,9 @@ export function toDriveRow(raw: unknown): Item {
     starred: false,
     webUrl: id ? `https://drive.google.com/drive/folders/${encodeURIComponent(id)}` : null,
     thumb: false,
-    drive: id || null
+    drive: id || null,
+    mine: false,
+    act: null
   }
 }
 
@@ -153,6 +180,13 @@ export function listQuery(ask: ListAsk): Record<string, string> {
     return q
   }
   switch (ask.view) {
+    case 'home':
+      // Drive's Home: the files you opened last, in every drive. Its folders: suggestedFolders.
+      q.q = `mimeType != ${quoted(FOLDER)} and trashed = false and ${OPENED}`
+      q.orderBy = 'viewedByMeTime desc'
+      q.pageSize = String(HOME_FILES)
+      q.corpora = 'allDrives'
+      break
     case 'mydrive':
       q.q = "'root' in parents and trashed = false"
       q.orderBy = 'folder,name_natural'
@@ -179,6 +213,19 @@ export function listQuery(ask: ListAsk): Record<string, string> {
       throw new Error(`no files.list for ${ask.view}`)
   }
   return q
+}
+
+/** Home's folders: the ones you opened last, in every drive. */
+export function suggestedFolders(): Record<string, string> {
+  return {
+    q: `mimeType = ${quoted(FOLDER)} and trashed = false and ${OPENED}`,
+    orderBy: 'viewedByMeTime desc',
+    pageSize: String(HOME_FOLDERS),
+    fields: LIST_FIELDS,
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+    corpora: 'allDrives'
+  }
 }
 
 /**

@@ -7,7 +7,12 @@ The plugin never deletes, moves or renames a file: it has no code for it (a test
 
 ## What it shows
 
-- **Tabs**: **Il mio Drive**, **Recenti**, **Condivisi** (shared with you, newest first),
+- **Home** (the first tab), as Drive's: **Cartelle suggerite** (the folders you opened last, and
+  where they are) and **File suggeriti** (the files you opened last, with "Aperto da te · 11:22",
+  "Modificato da te", "Creato da te" or "Caricato da te"). The chevron closes a section.
+- **Griglia** (the first view) or **Elenco**, with the switch beside Carica: in the grid folders
+  are tiles and files are cards with Drive's preview, asked as they come into sight.
+- **Tabs**: **Home**, **Il mio Drive**, **Recenti**, **Condivisi** (shared with you, newest first),
   **Speciali** (starred), **Drive condivisi** (shared drives; a click opens one like a folder).
 - **Cerca in Drive**: names and content, in every drive. One search after you stop typing; Esc
   goes back.
@@ -18,12 +23,12 @@ The plugin never deletes, moves or renames a file: it has no code for it (a test
   Sheets as Excel), **Copia file** (the file itself on the clipboard, macOS: paste it in Orca, the
   Finder, Mail or a chat), type, size, dates, owner, description.
 - **Upload**: drag files from the Finder anywhere on the panel. On a folder row they go into that
-  folder; elsewhere into the folder on screen; in Recenti, Condivisi, Speciali or a search into
+  folder; elsewhere into the folder on screen; in Home, Recenti, Condivisi, Speciali or a search into
   Il mio Drive. The bar at the bottom says where. Or **Carica** to pick files. Up to 200 MB a file;
   folders cannot be dropped (drop the files inside). The tray at the bottom shows each file:
   in coda, the percent sent, then "a Drive" (big files in 8 MB pieces), fatto, or the error.
-- **Nuova cartella**: in the folder on screen, or in Il mio Drive.
-- The account, the tab and the folder are kept when you switch panels.
+- **Nuova cartella**: in the folder on screen, or in Il mio Drive (from Home too).
+- The account, the tab, the folder, the view and the closed sections are kept when you switch panels.
 
 ## Set up (once, from nothing)
 

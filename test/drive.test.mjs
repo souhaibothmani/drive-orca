@@ -1,7 +1,7 @@
 // src/drive.ts: Drive API answers -> rows, and the query of each list. Invented data only.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanName, exportFor, freeName, kindOf, listQuery, quoted, toDetails, toDriveRow, toItem } from '../src/drive.ts'
+import { actOf, cleanName, exportFor, freeName, kindOf, listQuery, quoted, suggestedFolders, toDetails, toDriveRow, toItem } from '../src/drive.ts'
 
 test('rows: kind, size, owner only when not me, shortcuts open their target', () => {
   const doc = toItem({ id: 'a1', name: 'Piano', mimeType: 'application/vnd.google-apps.document', modifiedTime: '2026-12-20T10:00:00Z', owners: [{ displayName: 'Robin Vale', me: true }], webViewLink: 'https://docs.google.com/d/a1' })
@@ -49,6 +49,31 @@ test('queries: folders first by name, never the bin; search by name and content 
   assert.equal(s.corpora, 'allDrives')
   assert.equal(listQuery({ view: 'recent', pageToken: 'tok' }).pageToken, 'tok')
   assert.equal(quoted("a'b"), "'a\\'b'")
+})
+
+test('Home: files and folders you opened last, in every drive; what you last did with each', () => {
+  const home = listQuery({ view: 'home' })
+  assert.equal(home.q, "mimeType != 'application/vnd.google-apps.folder' and trashed = false and viewedByMeTime > '1970-01-01T00:00:00'")
+  assert.deepEqual([home.orderBy, home.corpora, home.pageSize], ['viewedByMeTime desc', 'allDrives', '30'])
+  assert.match(home.fields, /viewedByMeTime/)
+  const f = suggestedFolders()
+  assert.equal(f.q, "mimeType = 'application/vnd.google-apps.folder' and trashed = false and viewedByMeTime > '1970-01-01T00:00:00'")
+  assert.deepEqual([f.orderBy, f.corpora, f.pageSize, f.supportsAllDrives, f.includeItemsFromAllDrives], ['viewedByMeTime desc', 'allDrives', '8', 'true', 'true'])
+  // Inside a folder Home lists the folder, as the other views.
+  assert.equal(listQuery({ view: 'home', folder: 'f1' }).q, "'f1' in parents and trashed = false")
+  const t = (h, m = 0) => new Date(Date.UTC(2026, 11, 24, h, m)).toISOString()
+  const ms = (h, m = 0) => Date.UTC(2026, 11, 24, h, m)
+  assert.deepEqual(actOf({ viewedByMeTime: t(11), modifiedByMeTime: t(9), createdTime: t(8) }, true, false), { verb: 'opened', at: ms(11) })
+  assert.deepEqual(actOf({ viewedByMeTime: t(11), modifiedByMeTime: t(11, 1), createdTime: t(8) }, true, false), { verb: 'modified', at: ms(11, 1) })
+  // Saved at once after made: made (a Google file) or uploaded (any other).
+  assert.deepEqual(actOf({ viewedByMeTime: t(10), modifiedByMeTime: t(10), createdTime: t(10) }, true, true), { verb: 'created', at: ms(10) })
+  assert.deepEqual(actOf({ modifiedByMeTime: t(10), createdTime: t(10) }, true, false), { verb: 'uploaded', at: ms(10) })
+  // Not yours: changed by you is "modified", never "uploaded".
+  assert.deepEqual(actOf({ modifiedByMeTime: t(10), createdTime: t(10) }, false, false), { verb: 'modified', at: ms(10) })
+  assert.equal(actOf({ createdTime: t(10) }, true, false), null)
+  const it = toItem({ id: 'a1', name: 'Piano', mimeType: 'application/vnd.google-apps.document', owners: [{ me: true }], viewedByMeTime: t(12), modifiedByMeTime: t(9), createdTime: t(9) })
+  assert.deepEqual([it.mine, it.act], [true, { verb: 'opened', at: ms(12) }])
+  assert.deepEqual([toDriveRow({ id: 'd1' }).mine, toDriveRow({ id: 'd1' }).act], [false, null])
 })
 
 test('download names: no path, never over a file there', async () => {

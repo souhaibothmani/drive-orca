@@ -3,6 +3,7 @@
 
 /** The lists, in the order of the tabs. */
 export const VIEWS = [
+  { key: 'home', label: 'Home' },
   { key: 'mydrive', label: 'Il mio Drive' },
   { key: 'recent', label: 'Recenti' },
   { key: 'shared', label: 'Condivisi' },
@@ -54,6 +55,25 @@ export function fullDate(ms) {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`
 }
 
+const VERB = { opened: 'Aperto da te', modified: 'Modificato da te', created: 'Creato da te', uploaded: 'Caricato da te' }
+
+/** A card's line, as Drive's Home: "Aperto da te · 11:22"; without an act of yours, the row's line. */
+export function actLine(item, now = Date.now()) {
+  if (item.act && VERB[item.act.verb]) return `${VERB[item.act.verb]} · ${dateLabel(item.act.at, now)}`
+  return rowLine(item, now)
+}
+
+/** Where a suggested folder is: "in Condivisi con me", "in un Drive condiviso", "in Il mio Drive". */
+export function placeLine(item) {
+  if (item.drive) return 'in un Drive condiviso'
+  if (item.mine === false && item.owner) return 'in Condivisi con me'
+  return item.mine ? 'in Il mio Drive' : ''
+}
+
+/** The two ways to show a list; the grid first, as Drive. */
+export const LAYOUTS = ['grid', 'list']
+export const checkLayout = (v) => (LAYOUTS.includes(v) ? v : 'grid')
+
 /** A row's second line: date, size, owner when it is not you. */
 export function rowLine(item, now = Date.now()) {
   return [dateLabel(item.modified, now), item.folder ? '' : sizeLabel(item.size), item.owner ? item.owner : ''].filter(Boolean).join(' · ')
@@ -81,7 +101,7 @@ export const KIND_NAME = {
  * Where the panel is: a view, and the folders opened in it, outermost first
  * ({ view, path: [{ id, name, drive }] }). The open folder is the last of the path.
  */
-export const home = (view = 'mydrive') => ({ view, path: [] })
+export const home = (view = 'home') => ({ view, path: [] })
 
 /** Into a folder (or a shared drive, or a shortcut's target) from the current place. */
 export function enter(nav, item) {
@@ -118,11 +138,11 @@ export function dropTarget(nav, row) {
   return { parent: 'root', name: 'Il mio Drive' }
 }
 
-/** Where "Nuova cartella" makes it: the open folder, or Il mio Drive (only there and in folders). */
+/** Where "Nuova cartella" makes it: the open folder, or Il mio Drive (from Home and Il mio Drive). */
 export function newFolderParent(nav) {
   const f = openFolder(nav)
   if (f) return { parent: f.id, name: f.name }
-  return nav.view === 'mydrive' ? { parent: 'root', name: 'Il mio Drive' } : null
+  return nav.view === 'mydrive' || nav.view === 'home' ? { parent: 'root', name: 'Il mio Drive' } : null
 }
 
 /** How much of a file is sent, in whole percent (an empty file is done). */

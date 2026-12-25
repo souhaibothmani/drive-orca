@@ -5,7 +5,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { randomBytes } from 'node:crypto'
 import { clearCopies, copyToClipboard } from './clip.ts'
-import { API, DETAIL_FIELDS, FOLDER, UPLOAD_API, cleanName, exportFor, freeName, isGoogleType, listQuery, toDetails, toDriveRow, toItem } from './drive.ts'
+import { API, DETAIL_FIELDS, FOLDER, UPLOAD_API, cleanName, exportFor, freeName, isGoogleType, listQuery, suggestedFolders, toDetails, toDriveRow, toItem } from './drive.ts'
 import type { ListAsk } from './drive.ts'
 import { codeFrom, exchange, fail, idClaims, listen, makeFlow, refresh } from './oauth.ts'
 import type { Flow, Listener, OAuthApp, Tokens } from './oauth.ts'
@@ -45,7 +45,7 @@ const DRIVE_REASONS: Record<string, [string, string]> = {
   fileNotDownloadable: ['invalid_params', 'Questo file non si scarica: aprilo in Drive.']
 }
 
-const VIEWS: View[] = ['mydrive', 'recent', 'shared', 'starred', 'drives', 'search']
+const VIEWS: View[] = ['home', 'mydrive', 'recent', 'shared', 'starred', 'drives', 'search']
 const ID = /^[A-Za-z0-9_-]{1,200}$/
 
 type Fail = Error & { code?: string; status?: number }
@@ -360,6 +360,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { items: (r.files ?? []).map(toItem).filter((f) => f.id), next: r.nextPageToken ?? null, loadedAt: Date.now() }
   })
 
+  /** Home's suggested folders: the ones you opened last. */
+  serve('folders.suggested', async (input): Promise<{ items: Item[] }> => {
+    const a = await account(input.accountId)
+    const r = await json<{ files?: unknown[] }>(await call(a.id, `${API}/files`, { query: suggestedFolders() }))
+    return { items: (r.files ?? []).map(toItem).filter((f) => f.id) }
+  })
+
   async function details(accountId: string, id: string): Promise<Details> {
     return toDetails(await json(await call(accountId, `${API}/files/${encodeURIComponent(id)}`, { query: { fields: DETAIL_FIELDS, supportsAllDrives: 'true' } })))
   }
@@ -370,14 +377,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return details(a.id, input.id)
   })
 
-  /** A preview of the file (Drive's own thumbnail, bigger), as a data address; null without one. */
+  /**
+   * A preview of the file (Drive's own thumbnail, bigger), as a data address; null without one.
+   * `small`: for a card in the grid (about 400 px wide), not for the sheet.
+   */
   serve('file.thumb', async (input) => {
     const a = await account(input.accountId)
     if (!isId(input.id)) throw fail('invalid_params', 'File non valido.')
     const f = await json<{ thumbnailLink?: string }>(await call(a.id, `${API}/files/${encodeURIComponent(input.id)}`, { query: { fields: 'thumbnailLink', supportsAllDrives: 'true' } }))
     const link = f.thumbnailLink
     if (!link || !/^https:\/\/[a-z0-9.-]+\.(googleusercontent|google)\.com\//.test(link)) return { src: null }
-    for (const size of [800, 400]) {
+    for (const size of input.small === true ? [400, 220] : [800, 400]) {
       const r = await call(a.id, link.replace(/=s\d+$/, `=s${size}`)).catch(() => null)
       if (!r) return { src: null }
       const type = (r.headers.get('content-type') ?? '').split(';')[0]

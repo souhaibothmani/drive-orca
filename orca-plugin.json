@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "drive-orca",
   "name": "Drive",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Google Drive in the Orca sidebar: browse, search and preview your files and shared drives, drop files in to upload them, copy a file or its link.",
   "engines": {
     "orca": ">=1.4.274"
@@ -16,9 +16,9 @@
         "id": "drive-orca",
         "title": "Drive",
         "icon": {
-          "path": "M12 3 3 18h6l3-5 3 5h6L12 3Z M9 18l3-5h9",
-          "viewBox": "0 0 24 24",
-          "mode": "stroke"
+          "path": "M 29.9 1.2 L 57.4 1.2 L 87.3 53 L 73.55 76.8 L 13.75 76.8 L 0 53 Z M 43.65 25 L 27.5 53 L 59.8 53 Z",
+          "viewBox": "0 -4.65 87.3 87.3",
+          "mode": "fill"
         },
         "entry": "panel/index.html"
       }

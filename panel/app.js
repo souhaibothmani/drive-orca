@@ -31,9 +31,26 @@ const ICONS = {
   video: '<path d="m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.76-.43L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
   audio: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
-  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  list: '<path d="M3 12h18"/><path d="M3 6h18"/><path d="M3 18h18"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>'
 }
 const KIND_ICON = { folder: 'folder', drive: 'drive', doc: 'doc', sheet: 'sheet', slides: 'slides', form: 'doc', drawing: 'image', pdf: 'doc', image: 'image', video: 'video', audio: 'audio', archive: 'archive', text: 'doc', file: 'file' }
+
+/** Google Drive's own logo, in its colours (the header and the set-up). */
+const DRIVE_LOGO =
+  '<path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>' +
+  '<path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>' +
+  '<path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>' +
+  '<path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>' +
+  '<path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>' +
+  '<path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>'
+function driveLogo(size = 20) {
+  const span = h('span', { class: 'logo', 'aria-hidden': 'true' })
+  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 -4.65 87.3 87.3">${DRIVE_LOGO}</svg>`
+  return span
+}
 
 function icon(name, size = 16) {
   const span = document.createElement('span')
@@ -82,8 +99,13 @@ const S = {
   /** Files on their way up: { id, name, size, sent, state: 'sending'|'drive'|'done'|'error', error, parent }. */
   uploads: [],
   dragging: false,
-  search: ''
+  search: '',
+  /** Home's suggested folders: { key, items } (the key of the list they go with). */
+  folders: null
 }
+const layout = () => L.checkLayout(kept('layout'))
+/** Home: a section closed with its chevron stays closed. */
+const folded = (name) => kept(`fold.${name}`) === true
 
 const accounts = () => S.setup?.accounts ?? []
 /** The account shown: the one kept, else the first. */
@@ -142,6 +164,10 @@ async function loadList(more = false) {
   const ask = ++listAsk
   if (!more && S.listKey !== key) S.list = null
   S.listKey = key
+  if (!more) {
+    dropThumbQueue()
+    if (n.view === 'home' && !folder) void loadFolders(a, key)
+  }
   if (more) S.loadingMore = true
   else S.loading = true
   render()
@@ -165,6 +191,99 @@ async function loadList(more = false) {
     if (ask === listAsk) S.loading = S.loadingMore = false
   }
   render()
+}
+
+/** Home's folders, beside its files: a failure leaves the section out, the files still show. */
+async function loadFolders(a, key) {
+  try {
+    const r = await request('folders.suggested', { accountId: a.id })
+    if (S.listKey !== key) return
+    S.folders = { key, items: r.items }
+  } catch {
+    if (S.listKey === key) S.folders = { key, items: [] }
+  }
+  render()
+}
+
+// ---------- previews in the grid ----------
+
+/** Previews of cards: "account|id" -> a data address, or null (none). The newest 200. */
+const thumbs = new Map()
+const thumbQueue = []
+const thumbAsked = new Set()
+/** Failures per preview: after two, the card keeps its icon (a file gone, no access). */
+const thumbFails = new Map()
+let thumbsRunning = 0
+const thumbKey = (it) => `${account()?.id}|${it.target ?? it.id}`
+
+function dropThumbQueue() {
+  for (const k of thumbQueue.splice(0)) thumbAsked.delete(k)
+}
+
+function wantThumb(key) {
+  if (thumbs.has(key) || thumbAsked.has(key)) return
+  thumbAsked.add(key)
+  thumbQueue.push(key)
+  pumpThumbs()
+}
+
+// Three at a time, the ones in sight first (they are asked as they come into sight).
+function pumpThumbs() {
+  while (thumbsRunning < 3 && thumbQueue.length) {
+    const key = thumbQueue.shift()
+    const cut = key.lastIndexOf('|')
+    thumbsRunning++
+    request('file.thumb', { accountId: key.slice(0, cut), id: key.slice(cut + 1), small: true })
+      .then((r) => r.src ?? null)
+      // A failure (the network, Google busy) is not kept: the next draw asks again.
+      .catch(() => undefined)
+      .then((src) => {
+        thumbsRunning--
+        thumbAsked.delete(key)
+        if (src === undefined) {
+          const fails = (thumbFails.get(key) ?? 0) + 1
+          if (fails < 2) {
+            thumbFails.set(key, fails)
+            return pumpThumbs()
+          }
+          src = null
+        }
+        thumbFails.delete(key)
+        thumbs.set(key, src)
+        if (thumbs.size > 200) thumbs.delete(thumbs.keys().next().value)
+        paintThumb(key, src)
+        pumpThumbs()
+      })
+  }
+}
+
+/** A preview that came: into its card, without drawing the panel again. */
+function paintThumb(key, src) {
+  for (const el of root.querySelectorAll('[data-thumb]')) {
+    if (el.dataset.thumb !== key) continue
+    el.removeAttribute('data-thumb')
+    if (src) el.replaceChildren(h('img', { src, alt: '', loading: 'lazy' }))
+  }
+}
+
+let thumbWatch = null
+/** After a draw: the cards without their preview ask for it when they come into sight. */
+function watchThumbs() {
+  thumbWatch?.disconnect()
+  const list = root.querySelector('#list')
+  const want = list ? [...list.querySelectorAll('[data-thumb]')] : []
+  if (!want.length) return
+  thumbWatch = new IntersectionObserver(
+    (seen) => {
+      for (const e of seen)
+        if (e.isIntersecting) {
+          thumbWatch.unobserve(e.target)
+          wantThumb(e.target.dataset.thumb)
+        }
+    },
+    { root: list, rootMargin: '300px' }
+  )
+  want.forEach((el) => thumbWatch.observe(el))
 }
 
 let sheetAsk = 0
@@ -380,7 +499,7 @@ async function uploadOne(u, file) {
     u.state = 'done'
     // The folder on screen is where it went: show it there.
     const open = L.openFolder(nav())
-    if ((open?.id ?? (nav().view === 'mydrive' ? 'root' : null)) === u.target.parent && account()?.id === u.accountId) void loadList()
+    if ((open?.id ?? (nav().view === 'mydrive' || nav().view === 'home' ? 'root' : null)) === u.target.parent && account()?.id === u.accountId) void loadList()
   } catch (e) {
     clearTimeout(timer)
     if (uploadId) doneWaiters.delete(uploadId)
@@ -409,8 +528,8 @@ document.addEventListener('dragover', (e) => {
     return
   }
   e.dataTransfer.dropEffect = 'copy'
-  const row = e.target.closest?.('.row.folder')
-  root.querySelectorAll('.row.drop-on').forEach((r) => r !== row && r.classList.remove('drop-on'))
+  const row = e.target.closest?.('[data-drop]')
+  root.querySelectorAll('.drop-on').forEach((r) => r !== row && r.classList.remove('drop-on'))
   row?.classList.add('drop-on')
   if (!S.dragging) {
     S.dragging = true
@@ -430,8 +549,8 @@ document.addEventListener('drop', (e) => {
   if (!hasFiles(e)) return
   e.preventDefault()
   S.dragging = false
-  const el = e.target.closest?.('.row.folder')
-  const row = el ? S.list?.items.find((i) => i.id === el.dataset.id) : null
+  const el = e.target.closest?.('[data-drop]')
+  const row = el ? [...(S.list?.items ?? []), ...(S.folders?.items ?? [])].find((i) => i.id === el.dataset.id && i.folder) : null
   const files = [...(e.dataTransfer.files ?? [])]
   if (files.length && canDrop()) uploadFiles(files, L.dropTarget(nav(), row))
   else render()
@@ -524,6 +643,7 @@ function render() {
   if (S.dragging) root.append(dropOverlay())
   const list = root.querySelector('#list')
   if (list) list.scrollTop = listScroll
+  watchThumbs()
   // The search box and the folder name keep the keyboard across a draw.
   if (focused && ['search', 'folder-name', 'client-id', 'client-secret', 'redirect'].includes(focused)) {
     const el = document.getElementById(focused)
@@ -540,6 +660,7 @@ function setupScreen() {
       'div',
       { class: 'head' },
       S.settings && s.hasApp && accounts().length ? h('button', { class: 'iconbtn', 'aria-label': 'Indietro', title: 'Indietro', onclick: () => ((S.settings = false), render()) }, icon('back')) : null,
+      driveLogo(),
       h('div', { class: 'grow t' }, 'Drive'),
       null
     )
@@ -632,11 +753,10 @@ function mainScreen() {
   const items = S.listKey === listKeyOf(a, n, S.search) ? S.list?.items : null
   if (!items) {
     if (!S.listError || S.loading) list.append(h('p', { class: 'muted center' }, n.view === 'search' && !S.search.trim() ? 'Scrivi cosa cerchi.' : 'Carico…'))
-  } else if (!items.length) {
+  } else if (!items.length && !(isHome(n) && S.folders?.key === S.listKey && S.folders.items.length)) {
     list.append(h('p', { class: 'muted center' }, emptyText(n)))
   } else {
-    const now = Date.now()
-    for (const it of items) list.append(row(it, now))
+    list.append(...listBody(n, items, Date.now()))
     if (S.list.next)
       list.append(h('button', { class: 'more', onclick: () => loadList(true), disabled: S.loadingMore }, S.loadingMore ? 'Carico…' : 'Carica altri'))
   }
@@ -647,7 +767,77 @@ function mainScreen() {
   return wrap
 }
 
+const isHome = (n) => n.view === 'home' && !L.openFolder(n)
+
+/**
+ * The list: as Drive, folders first, then files. In the grid folders are tiles and files are cards
+ * with a preview; in the list, rows. Home has its suggested folders and files, each a section.
+ */
+function listBody(n, items, now) {
+  const grid = layout() === 'grid'
+  const home = isHome(n)
+  if (!grid && !home) return items.map((it) => row(it, now))
+  // On Home a shortcut to a folder (among the files) goes with the folders.
+  const folders = [...(home && S.folders?.key === S.listKey ? S.folders.items : []), ...items.filter((it) => it.folder)]
+  const files = items.filter((it) => !it.folder)
+  const out = []
+  const part = (name, title, list, draw) => {
+    if (!list.length) return
+    const shut = home && folded(name)
+    out.push(
+      home
+        ? h(
+            'button',
+            { class: 'sec-h' + (shut ? ' shut' : ''), 'aria-expanded': shut ? 'false' : 'true', onclick: () => (keep(`fold.${name}`, shut ? undefined : true), render()) },
+            icon('chevron', 14),
+            title
+          )
+        : h('div', { class: 'sec-h plain' }, title)
+    )
+    if (!shut) out.push(draw(list))
+  }
+  part('folders', home ? 'Cartelle suggerite' : n.view === 'drives' && !L.openFolder(n) ? 'Drive condivisi' : 'Cartelle', folders, (list) => (grid ? h('div', { class: 'tiles' }, list.map((it) => tile(it, home))) : h('div', null, list.map((it) => row(it, now)))))
+  part('files', home ? 'File suggeriti' : 'File', files, (list) => (grid ? h('div', { class: 'cards' }, list.map((it) => card(it, home, now))) : h('div', null, list.map((it) => row(it, now, home)))))
+  return out
+}
+
+/** A folder in the grid: its icon and name; on Home, where it is. Files dropped on it go in. */
+function tile(it, home) {
+  const where = home ? L.placeLine(it) : ''
+  return h(
+    'button',
+    { class: 'tile', 'data-id': it.id, 'data-drop': '', title: it.name, onclick: () => setNav(L.enter(nav(), it)) },
+    h('span', { class: `ic k-${it.kind}`, 'aria-label': L.KIND_NAME[it.kind] }, icon(KIND_ICON[it.kind] ?? 'folder', 18)),
+    h('span', { class: 'nm' }, h('span', { class: 'name' }, it.name), where ? h('small', null, where) : null)
+  )
+}
+
+/** A file in the grid: its name, its preview (Drive's thumbnail, asked when in sight), a line. */
+function card(it, home, now) {
+  const key = thumbKey(it)
+  const src = thumbs.get(key)
+  const pic = h(
+    'span',
+    { class: 'pic', ...(it.thumb && src === undefined ? { 'data-thumb': key } : {}) },
+    src ? h('img', { src, alt: '' }) : h('span', { class: `ic big k-${it.kind}` }, icon(KIND_ICON[it.kind] ?? 'file', 36))
+  )
+  return h(
+    'button',
+    { class: 'card', 'data-id': it.id, title: it.name, onclick: () => openSheet(it) },
+    h('span', { class: 'card-h' }, h('span', { class: `k-${it.kind} kind`, 'aria-label': L.KIND_NAME[it.kind] }, icon(KIND_ICON[it.kind] ?? 'file', 15)), h('span', { class: 'name' }, it.name)),
+    pic,
+    h(
+      'span',
+      { class: 'card-f' },
+      h('small', null, home ? L.actLine(it, now) : L.rowLine(it, now)),
+      it.starred ? h('span', { class: 'flag', 'aria-label': 'Speciale' }, icon('star', 11)) : null,
+      it.shared ? h('span', { class: 'flag', 'aria-label': 'Condiviso' }, icon('users', 11)) : null
+    )
+  )
+}
+
 function emptyText(n) {
+  if (isHome(n)) return 'Ancora niente da suggerire: i file che apri in Drive arrivano qui.'
   if (L.openFolder(n)) return 'Cartella vuota. Trascina qui dei file per caricarli.'
   if (n.view === 'search') return 'Nessun file trovato.'
   if (n.view === 'shared') return 'Nessun file condiviso con te.'
@@ -661,7 +851,7 @@ function header(a) {
   return h(
     'div',
     { class: 'head' },
-    h('span', { class: 'logo' }, icon('drive', 18)),
+    driveLogo(),
     list.length > 1
       ? h(
           'select',
@@ -755,6 +945,16 @@ function toolbar(n) {
     h('button', { class: 'chip', onclick: () => picker.click(), title: `Carica in ${target.name}` }, icon('upload', 13), 'Carica'),
     folderParent ? h('button', { class: 'chip', onclick: () => ((S.newFolder = { name: '', error: null }), render(), document.getElementById('folder-name')?.focus()) }, icon('plus', 13), 'Nuova cartella') : null,
     h('span', { class: 'hint' }, `o trascina qui i file · in ${target.name}`),
+    h(
+      'span',
+      { class: 'seg', role: 'group', 'aria-label': 'Vista' },
+      [
+        ['list', 'Elenco'],
+        ['grid', 'Griglia']
+      ].map(([k, label]) =>
+        h('button', { class: 'seg-b' + (layout() === k ? ' on' : ''), 'aria-label': label, title: label, 'aria-pressed': layout() === k ? 'true' : 'false', onclick: () => (keep('layout', k), render()) }, icon(k, 14))
+      )
+    ),
     picker
   )
   if (!S.newFolder || !folderParent) return bar
@@ -773,17 +973,18 @@ function toolbar(n) {
   )
 }
 
-function row(it, now) {
+function row(it, now, home = false) {
   return h(
     'button',
     {
       class: `row${it.folder ? ' folder' : ''}`,
       'data-id': it.id,
+      'data-drop': it.folder ? '' : null,
       title: it.name,
       onclick: () => (it.folder ? setNav(L.enter(nav(), it)) : openSheet(it))
     },
     h('span', { class: `ic k-${it.kind}`, 'aria-label': L.KIND_NAME[it.kind] }, icon(KIND_ICON[it.kind] ?? 'file', 18)),
-    h('span', { class: 'nm' }, h('span', { class: 'name' }, it.name), h('small', null, L.rowLine(it, now))),
+    h('span', { class: 'nm' }, h('span', { class: 'name' }, it.name), h('small', null, home ? L.actLine(it, now) : L.rowLine(it, now))),
     it.starred ? h('span', { class: 'flag', 'aria-label': 'Speciale' }, icon('star', 12)) : null,
     it.shared ? h('span', { class: 'flag', 'aria-label': 'Condiviso' }, icon('users', 12)) : null
   )

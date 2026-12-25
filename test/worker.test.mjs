@@ -189,6 +189,21 @@ test('preview: Drive thumbnail at a bigger size, as a data address', async () =>
   assert.ok(calls.some((c) => c.host === 'lh3.googleusercontent.com' && c.path.endsWith('=s800') && c.auth))
 })
 
+test('Home: the suggested folders; a small preview for a card', async () => {
+  const o = await signedIn()
+  calls.length = 0
+  const r = await o.ask('folders.suggested', { accountId: ACCT })
+  assert.ok(Array.isArray(r.items))
+  const c = calls.find((x) => x.path === '/drive/v3/files')
+  assert.deepEqual([c.query.q, c.query.orderBy], ["mimeType = 'application/vnd.google-apps.folder' and trashed = false and viewedByMeTime > '1970-01-01T00:00:00'", 'viewedByMeTime desc'])
+  await o.ask('files.list', { accountId: ACCT, view: 'home' })
+  assert.equal(calls.filter((x) => x.path === '/drive/v3/files').at(-1).query.orderBy, 'viewedByMeTime desc')
+  calls.length = 0
+  await o.ask('file.thumb', { accountId: ACCT, id: 'f2', small: true })
+  assert.ok(calls.some((x) => x.host === 'lh3.googleusercontent.com' && x.path.endsWith('=s400')))
+  await assert.rejects(o.ask('folders.suggested', { accountId: 'google:other@example.com' }), (e) => e.code === 'invalid_params')
+})
+
 /** A download or a copy: the job id at once, then its job.done. */
 async function jobOf(o, name, input) {
   const { jobId } = await o.ask(name, input)

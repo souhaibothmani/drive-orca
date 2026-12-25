@@ -32,13 +32,15 @@ const file = (name, kind, mime, x = {}) => ({
   webUrl: `https://drive.google.com/file/d/f${n}/view`,
   thumb: kind === 'image' || kind === 'pdf' || kind === 'slides',
   drive: null,
+  mine: !x.owner,
+  act: kind === 'folder' || kind === 'drive' ? null : { verb: ['opened', 'modified', 'uploaded', 'created'][n % 4], at: now - n * 3_600_000 },
   ...x
 })
 const FOLDER = 'application/vnd.google-apps.folder'
 const root = [
   file('Clienti', 'folder', FOLDER),
   file('Fatture 2026', 'folder', FOLDER, { starred: true }),
-  file('Progetto Nord', 'folder', FOLDER, { shared: true }),
+  file('Progetto Nord', 'folder', FOLDER, { shared: true, owner: 'Sam Lee' }),
   file('Piano marketing Q1', 'doc', 'application/vnd.google-apps.document'),
   file('Budget 2027', 'sheet', 'application/vnd.google-apps.spreadsheet', { shared: true }),
   file('Presentazione Nord', 'slides', 'application/vnd.google-apps.presentation'),
@@ -53,6 +55,7 @@ const children = {
 }
 const shared = [file('Listino partner.xlsx', 'sheet', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', { owner: 'Sam Lee', shared: true })]
 const drives = [file('Team Vendite', 'drive', FOLDER, { drive: 'd1', id: 'd1' })]
+const contracts = file('Contratti team', 'folder', FOLDER, { drive: 'd1' })
 children.d1 = [file('Script call', 'doc', 'application/vnd.google-apps.document', { drive: 'd1' })]
 const all = () => [...root, ...Object.values(children).flat(), ...shared]
 let uploads = {}
@@ -85,6 +88,7 @@ const answers = {
   'files.list': ({ view, folder, query, pageToken }) => {
     let items
     if (folder) items = children[folder] ?? []
+    else if (view === 'home') items = all().filter((f) => !f.folder && f.act).sort((a, b) => b.act.at - a.act.at)
     else if (view === 'mydrive') items = root
     else if (view === 'recent') items = all().filter((f) => !f.folder).slice(0, 6)
     else if (view === 'shared') items = shared
@@ -97,6 +101,7 @@ const answers = {
     if (pageToken === 'p2') return { items: [file('Note sparse.txt', 'text', 'text/plain')], next: null, loadedAt: now }
     return { items, next: null, loadedAt: now }
   },
+  'folders.suggested': () => ({ items: [root.find((f) => f.name === 'Clienti'), root.find((f) => f.name === 'Progetto Nord'), children.f1[0], contracts] }),
   'file.get': ({ id }) => {
     const f = all().find((x) => x.id === id) ?? drives.find((x) => x.id === id)
     if (!f) throw fail('invalid_params', 'Questo file non c’è più.')
